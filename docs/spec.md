@@ -2,6 +2,141 @@
 
 ---
 
+## 0. Architecture
+
+The package follows a layered architecture: a module may import only from the layers below
+it, never from a layer above or from a module beside it. The scenarios that used to live in
+`cli.py` move to a new application layer, `services.py`, so the CLI, the tkinter window and
+the Jupyter report call the same functions.
+
+```
+cli.py    ui.py    notebooks/report.ipynb       presentation
+     \      |      /
+       services.py                              application
+     /      |      \
+dataio.py  core.py  analytics.py                logic
+     \      |      /
+        domain.py                               model
+
+infra.py — used by every layer, imports nothing from the package
+```
+
+### Modules and allowed imports
+
+| Module | Layer | Role | May import from the package | Third-party libraries |
+|:--|:--|:-:|:--|:--|
+| `cli.py` | presentation | E | `services`, `analytics` (text formatting), `domain`, `infra` | — |
+| `ui.py` | presentation | E | `services`, `analytics` (`Figure`), `domain`, `infra` | matplotlib (`FigureCanvasTkAgg`) |
+| `notebooks/report.ipynb` | presentation | D | any module | pandas, matplotlib |
+| `services.py` | application | E | `dataio`, `core`, `analytics`, `domain`, `infra` | — |
+| `dataio.py` | logic | B | `domain`, `infra` | — |
+| `core.py` | logic | C | `domain`, `infra` | numpy |
+| `analytics.py` | logic | D | `domain`, `infra` | pandas, matplotlib (without `pyplot`) |
+| `domain.py` | model | A | nothing | — |
+| `infra.py` | cross-cutting | E | nothing | — |
+| `__main__.py` | entry point | E | `cli`, `ui` | — |
+
+`cli` and `ui` do not import each other; `__main__.py` decides which one to start.
+The standard library (tkinter, argparse, urllib, logging and others) may be used where it is
+needed.
+
+### Rules
+
+1. **Imports go only down**, as the table says. `tests/test_architecture.py` reads the imports
+   of every module with `ast` and fails on a forbidden one.
+2. **No user input or output below the presentation layer.** `services`, `dataio`, `core`,
+   `analytics` and `domain` do not call `print`, `input`, `sys.exit` or `messagebox`; they
+   return data, text or a `Figure`. Diagnostics go to `infra.logger`.
+3. **Errors are exceptions; the presentation layer shows them.** Lower layers raise
+   `HydroError` subclasses (`ValueError` for invalid arguments). `cli` prints `Error: ...` and
+   exits with code 1; `ui` shows a message and keeps running.
+4. **Modules exchange `domain` objects, `list`, `dict` and plain values.** NumPy arrays stay
+   inside `core.py`; pandas objects stay inside `analytics.py` and the notebook.
+5. **A plot is a `Figure`.** `analytics` builds `matplotlib.figure.Figure` without `pyplot`;
+   the caller saves it (`fig.savefig`) or embeds it in the window (`FigureCanvasTkAgg`).
+6. **Configuration is read once, at the entry point.** `infra.load_config` is called in
+   `cli.main` / `ui.main`; the values are passed on as arguments, and lower layers do not open
+   configuration files. Default values of the settings live only in `infra.AppConfig`; `cli`
+   and `ui` take them from there, help texts included.
+7. **Forecast models are interchangeable.** Every model has the signature
+   `forecaster(values: list[float], horizon: int) -> list[float]`, is registered in
+   `core.FORECASTERS` and is evaluated by `evaluate_forecast` / `walk_forward` without changes
+   to them. Extra inputs such as precipitation are bound with `functools.partial`.
+8. **Types shared between modules live in `domain.py` and in this file.** Changing them needs
+   a pull request reviewed by the whole team.
+9. **Values are frozen dataclasses.** Data that is created once and then only read or compared
+   (`Observation`, `ForecastResult`, `LoadedSeries`, later `Threshold` and `AlertEvent`) is a
+   `@dataclass(frozen=True)` with its checks in `__post_init__`; a changed copy is made with
+   `dataclasses.replace`. Classes with their own behaviour (`Series`, `Station`, `Basin`, the
+   sensors) stay ordinary classes.
+10. **Modules are grouped by topic.** Related functions stand together under a
+    `# --- <Topic> ---` comment, and private helpers stand next to the functions that use them.
+
+### Interfaces agreed for week 4
+
+When the code is merged, its owner moves the description into the section of that module.
+
+* **`domain.py` (role A)** — `ForecastResult`, a frozen dataclass:
+  `sensor_id: str`, `model: str`, `timestamps: list[datetime]`, `values: list[float]`,
+  `lower: list[float] | None = None`, `upper: list[float] | None = None`,
+  `metrics: dict[str, float] | None = None`.
+  * Lists of different lengths, or `lower` greater than `upper` at any point, raise
+    `HydroError`.
+  * `to_dict() -> dict` and `from_dict(data: dict)` for `Observation`, `Series` and
+    `ForecastResult`; every dictionary carries `"schema_version": 1`, and an unknown version
+    raises `HydroError`.
+  * `Observation` becomes a frozen dataclass with the same fields and checks (rule 9): two
+    observations with equal fields are equal, and a field cannot be changed after creation.
+  * `Period = Literal["day", "week", "month"]` moves here from `analytics.py`; `analytics`,
+    `services` and `cli` import it from `domain`, and `cli` takes the choices of `--group-by`
+    from `typing.get_args(Period)`.
+* **`dataio.py` (role B)** — `read_observations(path: str) -> list[Observation]` chooses the
+  parser by the file extension: `.json` → `parse_usgs_json`, `.log` → `parse_log_line` for
+  every non-empty line. An unknown extension or an empty file raises `ParseError`.
+  * One gauge has one `sensor_id` in every source, `<agency>-<site>-<parameter>`:
+    `parse_log_line` turns the site `01646500` into `USGS-01646500-00065`, as
+    `parse_usgs_json` does (log values are gauge height; a site that already has an agency
+    prefix keeps it).
+  * `clean_observations` makes the UTC copy of an observation with `dataclasses.replace`.
+* **`core.py` (role C)** — `FORECASTERS: dict[str, Callable[[list[float], int], list[float]]]`,
+  for now `{"naive": naive_forecast}`; `get_forecaster(name: str)` returns the model, and an
+  unknown name raises `ValueError`.
+  * Functions that take `values` (rolling statistics, forecasts, metrics) raise `ValueError`
+    for NaN or infinity.
+  * Functions that need time take a `Series`; pure computations take `list[float]`.
+* **`infra.py` (role E)** — `load_config(config_path: str) -> AppConfig` moves here from
+  `cli.py`. `AppConfig` is a frozen dataclass with the default of every setting:
+  `period: str = "P7D"`, `group_by: str = "day"`, `horizon: float = 12.0` (hours).
+  * A missing file gives `AppConfig()`; INI strings are converted to the field types; a
+    `horizon` that is not a positive number raises `ValueError`; unknown keys are logged and
+    ignored.
+  * The tests of `load_config` move from `test_cli.py` to `test_infra.py`.
+* **`cli.py` (role E)** — a command is bound to its handler with
+  `subparser.set_defaults(handler=...)` instead of an `if` / `elif` chain.
+* **`services.py` (role E)**:
+  * Every scenario is decorated with `infra.log_call` and `infra.timed`; they move here from
+    `cli._run_*`.
+  * `LoadedSeries`, a frozen dataclass: `series: Series`, `rejected: list[str]` (the log of records
+    rejected by `clean_observations`), `sensors: list[str]` (every sensor id found in the
+    file).
+  * `load_series(path: str, sensor_id: str | None = None) -> LoadedSeries` —
+    `read_observations`, `clean_observations` and the choice of one sensor. No observations,
+    several sensors without `sensor_id`, or an unknown sensor raise `HydroError`.
+  * `fetch_to_file(site: str, period: str, out_path: str) -> int` — downloads gauge height
+    with `fetch_usgs_json`, saves the JSON text to `out_path` and returns the number of
+    records.
+  * `run_forecast(series: Series, horizon_hours: float, model: str = "naive") -> ForecastResult`
+    — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
+    with `get_forecaster(model)`. `metrics` holds `evaluate_forecast` on the held-out last
+    points, or `None` when the series is not longer than the horizon. `horizon_hours <= 0`
+    raises `ValueError`.
+  * `build_report(series: Series, period: Period = "day") -> str` — returns
+    `generate_console_report`.
+  * `check_alerts(series, thresholds)` is added in sprint 2, after `Threshold` appears in
+    `domain.py`.
+
+---
+
 ## 1. Data Model (`src/aquamonitor/domain.py`)
 
 ### Exceptions
