@@ -176,8 +176,9 @@ def parse_log_line(line: str) -> Observation:
 
     Format: ``<time> | <site> | <value or --> | <flag>``, e.g.
     ``2026-10-18 12:00:00 | 01646500 | 3.72 | A``. Time without an offset is UTC;
-    ``--`` means a missing value; flag is A, P or E. The site code is the sensor_id.
-
+    ``--`` means a missing value; flag is A, P or E. The sensor_id is
+    "USGS-<site>-00065", as in parse_usgs_json: the site code gets the "USGS-"
+    prefix (unless it already has one) and the "-00065" gauge height suffix.
 
     Raises:
         ParseError: If the line does not match the format or the time is invalid.
@@ -196,7 +197,8 @@ def parse_log_line(line: str) -> Observation:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
     raw = match["value"]
     value = None if raw == "--" else float(raw)
-    return Observation(timestamp.astimezone(timezone.utc), match["site"], value,
+    site = match["site"] if "-" in match["site"] else f"USGS-{match['site']}"
+    return Observation(timestamp.astimezone(timezone.utc), f"{site}-00065", value,
                        _FLAGS[match["flag"]])
 
 
