@@ -35,6 +35,7 @@ infra.py — used by every layer, imports nothing from the package
 | `domain.py` | model | A | nothing | — |
 | `infra.py` | cross-cutting | E | nothing | — |
 | `__main__.py` | entry point | E | `cli`, `ui` | — |
+| `__init__.py` | package | E | `domain` (re-exports its classes) | — |
 
 `cli` and `ui` do not import each other; `__main__.py` decides which one to start.
 The standard library (tkinter, argparse, urllib, logging and others) may be used where it is
