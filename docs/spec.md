@@ -94,6 +94,18 @@ Added in week 3 (role C):
 * `walk_forward(values: list[float], horizon: int, min_train: int, forecaster=naive_forecast) -> dict[str, float]` — moves the cut forward by `horizon` points from `min_train`, forecasts the next `horizon` points each time and averages the metrics (windows where a metric is `NaN` are left out of its average); a too short series raises `ValueError`.
 * `forecast_timestamps(timestamps: list[datetime], steps: int) -> list[datetime]` — times of the next `steps` forecast points, step = median interval; used to draw "facts + forecast" on the time axis.
 
+Added in week 4 (role C):
+* `Forecaster = Callable[[list[float], int], list[float]]` — the type of every forecast model: history and number of
+  steps in, forecast out; `evaluate_forecast` and `walk_forward` take `forecaster: Forecaster`.
+* `FORECASTERS: dict[str, Forecaster]` — models by name, now `{"naive": naive_forecast}`. A new model is added here
+  and must work with `evaluate_forecast` and `walk_forward` unchanged; a test runs every registered model through them.
+* `get_forecaster(name: str) -> Forecaster` — returns the model; an unknown name raises `ValueError` that lists the
+  available names.
+* NaN and infinity are bad data: the rolling statistics, `naive_forecast`, `calculate_metrics`, `evaluate_forecast`
+  and `walk_forward` raise `ValueError` for them, also when a model returns them.
+* `hours_to_steps` raises `ValueError` for NaN, infinity or too many hours (before, `--horizon inf` crashed the CLI
+  with `OverflowError`).
+
 
 ---
 

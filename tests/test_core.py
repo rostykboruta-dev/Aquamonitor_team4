@@ -5,10 +5,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from aquamonitor.core import (
+    FORECASTERS,
     evaluate_forecast,
     walk_forward,
     calculate_metrics,
     forecast_timestamps,
+    get_forecaster,
     hours_to_steps,
     interpolation_error,
     linear_interpolate,
@@ -281,6 +283,61 @@ class TestEvaluation(unittest.TestCase):
 
         self.assertGreaterEqual(result["MAE"], 0.0)
         self.assertGreaterEqual(result["RMSE"], result["MAE"])
+
+
+class TestForecasterRegistry(unittest.TestCase):
+    """Choosing a forecast model by name."""
+
+    def test_get_forecaster_returns_the_registered_model(self) -> None:
+        self.assertIs(get_forecaster("naive"), naive_forecast)
+        self.assertIs(FORECASTERS["naive"], naive_forecast)
+
+    def test_unknown_name_raises_value_error_with_the_choices(self) -> None:
+        for bad in ("", "arima", "Naive", None, 3):
+            with self.subTest(bad), self.assertRaisesRegex(ValueError, "naive"):
+                get_forecaster(bad)  # type: ignore[arg-type]
+
+    def test_every_registered_model_works_with_the_evaluation(self) -> None:
+        """A model added to FORECASTERS must pass evaluate_forecast and walk_forward unchanged."""
+        values = [float(i % 5) for i in range(20)]
+        for name, model in FORECASTERS.items():
+            with self.subTest(name):
+                self.assertEqual(len(model(values, 3)), 3)
+                self.assertIn("MAE", evaluate_forecast(values, 3, model))
+                self.assertIn("MAE", walk_forward(values, 3, 5, model))
+
+
+class TestNonFiniteValues(unittest.TestCase):
+    """NaN and infinity are bad data: they raise ValueError instead of spreading silently."""
+
+    def test_nan_and_infinity_in_values_are_rejected(self) -> None:
+        facts = [1.0, 2.0, 3.0, 4.0]
+        for bad in (math.nan, math.inf, -math.inf):
+            values = [1.0, bad, 3.0, 4.0]
+            calls = {
+                "moving_average": lambda: moving_average(values, 2),
+                "moving_std": lambda: moving_std(values, 2),
+                "naive_forecast": lambda: naive_forecast(values, 2),
+                "calculate_metrics": lambda: calculate_metrics(facts, values),
+                "evaluate_forecast": lambda: evaluate_forecast(values, 1),
+            }
+            for name, call in calls.items():
+                with self.subTest(function=name, value=bad), self.assertRaises(ValueError):
+                    call()
+
+    def test_model_that_returns_nan_is_rejected_by_the_evaluation(self) -> None:
+        def broken_model(values: list[float], horizon: int) -> list[float]:
+            return [math.nan] * horizon
+
+        with self.assertRaises(ValueError):
+            evaluate_forecast([1.0, 2.0, 3.0, 4.0], 2, broken_model)
+
+    def test_hours_to_steps_rejects_non_finite_and_huge_hours(self) -> None:
+        """--horizon inf used to crash the CLI with OverflowError."""
+        stamps = [START, START + timedelta(minutes=5)]
+        for bad in (math.nan, math.inf, 1e300):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                hours_to_steps(stamps, bad)
 
 
 if __name__ == "__main__":
