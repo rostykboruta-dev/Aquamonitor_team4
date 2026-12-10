@@ -7,11 +7,14 @@ from statistics import median
 from aquamonitor.domain import MissingDataError, Observation, Series
 
 
+# --- Input checks ---
+
 def _validate(values: list[float], window: int) -> None:
     """Validate rolling-statistics arguments.
 
     Raises:
-        ValueError: If window is not a positive integer or values is empty.
+        ValueError: If window is not a positive integer, values is empty or
+            has NaN or infinity.
         TypeError: If values contains non-numeric items (including None).
     """
     if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
@@ -21,7 +24,17 @@ def _validate(values: list[float], window: int) -> None:
     for value in values:
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             raise TypeError("values must contain only numbers (no None).")
+        if not math.isfinite(value):
+            raise ValueError("values must be finite numbers (no NaN or infinity).")
 
+
+def _check_horizon(horizon: int) -> None:
+    """Raise ValueError if horizon is not a positive integer."""
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
+        raise ValueError("horizon must be an integer greater than 0.")
+
+
+# --- Rolling statistics ---
 
 def _mean(chunk: list[float]) -> float:
     """Return the arithmetic mean of a window."""
@@ -78,7 +91,7 @@ def moving_average(values: list[float], window: int) -> list[float]:
         Moving averages, one per input value.
 
     Raises:
-        ValueError: If window is invalid or values is empty.
+        ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
     return _rolling(values, window, _mean)
@@ -95,7 +108,7 @@ def moving_median(values: list[float], window: int) -> list[float]:
         Moving medians, one per input value.
 
     Raises:
-        ValueError: If window is invalid or values is empty.
+        ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
     return _rolling(values, window, _median)
@@ -114,11 +127,13 @@ def moving_std(values: list[float], window: int) -> list[float]:
         Moving standard deviations, one per input value.
 
     Raises:
-        ValueError: If window is invalid or values is empty.
+        ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
     return _rolling(values, window, _sample_std)
 
+
+# --- Gap filling ---
 
 def _gap_context(series: Series) -> tuple[list[float | None], list[float], list[int]]:
     """Return values, timestamps in seconds and indexes of known values.
@@ -246,10 +261,10 @@ def interpolation_error(series: Series, method: str = "linear", every: int = 5) 
     return calculate_metrics([values[i] for i in points], [restored[i] for i in points])["MAE"]
 
 
-def _check_horizon(horizon: int) -> None:
-    """Raise ValueError if horizon is not a positive integer."""
-    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
-        raise ValueError("horizon must be an integer greater than 0.")
+# --- Forecasting ---
+
+# Every forecast model takes the history and the number of steps and returns the forecast.
+Forecaster = Callable[[list[float], int], list[float]]
 
 
 def naive_forecast(values: list[float], horizon: int) -> list[float]:
@@ -258,12 +273,30 @@ def naive_forecast(values: list[float], horizon: int) -> list[float]:
     This is the baseline model for Demonstration 1.
 
     Raises:
-        ValueError: If horizon is not a positive integer or values is empty.
+        ValueError: If horizon is not a positive integer, values is empty or
+            has NaN or infinity.
         TypeError: If values contains non-numeric items (fill gaps first).
     """
     _check_horizon(horizon)
     _validate(values, 1)
     return [float(values[-1])] * horizon
+
+
+# Models by name; a new model is added here and the CLI and the window find it.
+FORECASTERS: dict[str, Forecaster] = {
+    "naive": naive_forecast,
+}
+
+
+def get_forecaster(name: str) -> Forecaster:
+    """Return the forecast model registered in FORECASTERS under `name`.
+
+    Raises:
+        ValueError: If no model has this name.
+    """
+    if not isinstance(name, str) or name not in FORECASTERS:
+        raise ValueError(f"model must be one of {sorted(FORECASTERS)}, got {name!r}.")
+    return FORECASTERS[name]
 
 
 def _median_step(timestamps: list[datetime]) -> timedelta:
@@ -287,12 +320,17 @@ def hours_to_steps(timestamps: list[datetime], hours: float) -> int:
     gaps do not change it. For 5-minute data 12 hours give 144 steps.
 
     Raises:
-        ValueError: If hours is not a positive number, there are fewer than
-            two timestamps, or the timestamps do not increase.
+        ValueError: If hours is not a positive finite number or is too large,
+            there are fewer than two timestamps, or the timestamps do not increase.
     """
-    if not isinstance(hours, (int, float)) or isinstance(hours, bool) or hours <= 0:
-        raise ValueError("hours must be a positive number.")
-    return max(1, round(timedelta(hours=hours) / _median_step(timestamps)))
+    if (not isinstance(hours, (int, float)) or isinstance(hours, bool)
+            or not math.isfinite(hours) or hours <= 0):
+        raise ValueError("hours must be a positive finite number.")
+    step = _median_step(timestamps)
+    try:
+        return max(1, round(timedelta(hours=hours) / step))
+    except OverflowError:
+        raise ValueError(f"hours is too large: {hours}.") from None
 
 
 def forecast_timestamps(timestamps: list[datetime], steps: int) -> list[datetime]:
@@ -309,6 +347,8 @@ def forecast_timestamps(timestamps: list[datetime], steps: int) -> list[datetime
     return [timestamps[-1] + step * n for n in range(1, steps + 1)]
 
 
+# --- Forecast quality ---
+
 def calculate_metrics(y_true: list[float], y_pred: list[float]) -> dict[str, float]:
     """Compare a forecast with the facts: RMSE, MAE, MAPE (%) and R2.
 
@@ -316,7 +356,8 @@ def calculate_metrics(y_true: list[float], y_pred: list[float]) -> dict[str, flo
     R2 is NaN when the true values are all equal.
 
     Raises:
-        ValueError: If the lists are empty or have different lengths.
+        ValueError: If the lists are empty, have different lengths or have
+            NaN or infinity.
         TypeError: If a list contains non-numeric items.
     """
     _validate(y_true, 1)
@@ -338,17 +379,19 @@ def calculate_metrics(y_true: list[float], y_pred: list[float]) -> dict[str, flo
 def evaluate_forecast(
         values: list[float],
         horizon: int,
-        forecaster: Callable[[list[float], int], list[float]] = naive_forecast,
+        forecaster: Forecaster = naive_forecast,
 ) -> dict[str, float]:
     """Hold out the last `horizon` points, forecast them and return the metrics.
 
     Args:
         values: Series without gaps (fill them with linear_interpolate first).
         horizon: Number of held-out points, in steps of the series.
-        forecaster: Model `(history, horizon) -> forecast`; naive by default.
+        forecaster: Model `(history, horizon) -> forecast`, e.g. from
+            FORECASTERS; naive by default.
 
     Raises:
-        ValueError: If horizon is invalid or the series is not longer than it.
+        ValueError: If horizon is invalid, the series is not longer than it,
+            or the series or the forecast has NaN or infinity.
     """
     _check_horizon(horizon)
     _validate(values, 1)
@@ -361,7 +404,7 @@ def walk_forward(
         values: list[float],
         horizon: int,
         min_train: int,
-        forecaster: Callable[[list[float], int], list[float]] = naive_forecast,
+        forecaster: Forecaster = naive_forecast,
 ) -> dict[str, float]:
     """Average the metrics over windows that grow by `horizon` points each time.
 
@@ -369,8 +412,8 @@ def walk_forward(
     points; windows where a metric is NaN are left out of its average.
 
     Raises:
-        ValueError: If horizon or min_train is invalid or the series is too
-            short for one window.
+        ValueError: If horizon or min_train is invalid, the series is too
+            short for one window, or the series or a forecast has NaN or infinity.
     """
     _check_horizon(horizon)
     _check_horizon(min_train)
