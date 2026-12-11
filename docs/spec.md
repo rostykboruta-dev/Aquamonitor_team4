@@ -397,6 +397,25 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
 * Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
   keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
 
+Added in week 6 (role D) — seasonal profiles and statistics of gauges (DataFrames stay in `analytics` and the
+notebook, rule 4):
+* `SEASONS = ("winter", "spring", "summer", "autumn")` — meteorological seasons of the northern hemisphere
+  (December, January, February are winter).
+* `stations_frame(series_list: list[Series]) -> DataFrame` — one long table of several gauges: columns
+  `sensor_id`, `time` (UTC), `level` (NaN for a gap), `month` (1–12), `season` (ordered category). No series, an
+  empty series or two series with the same `sensor_id` raise `ValueError`.
+* `station_statistics(series_list) -> DataFrame` — `groupby("sensor_id")`: `count` (known values), `missing`,
+  `mean`, `std`, `min`, `median`, `max`, one row per gauge.
+* `seasonal_profile(series_list, by: str = "month", stat: ProfileStat = "mean") -> DataFrame` — `pivot_table`
+  with the months (1–12) or seasons as rows in calendar order and the sensor ids as columns;
+  `ProfileStat = Literal["mean", "median", "min", "max", "std", "count"]`. Another `by` or `stat` raises
+  `ValueError`.
+* `make_monthly_boxplot_figure(series: Series, unit: str = "m") -> Figure` — a box of the levels for every month
+  with data; a series without known values raises `ValueError`.
+* `make_lag_heatmap_figure(correlations: dict[str, dict[int, float]]) -> Figure` — rows are the names (gauges,
+  months), columns the lags, a cell the correlation from `lag_correlation` (colors from -1 to 1, NaN stays empty);
+  nothing to draw raises `ValueError`.
+
 ---
 
 ## 5. Infrastructure and CLI (`src/aquamonitor/infra.py`, `cli.py`)

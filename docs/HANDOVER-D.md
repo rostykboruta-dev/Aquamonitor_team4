@@ -164,3 +164,33 @@ aquamonitor report --input tests/data/usgs_sample.json --group-by day --plot lev
 python run_tests.py
 python -m unittest tests.test_analytics -v
 ```
+## Тиждень 6
+**Date:** 2026-12-11
+**Author:** Бачинський Олег
+ 
+## 1. Зроблено
+* Закрито пункт 2 спринту 2 ролі D (картка T6 «Сезонні профілі: groupby, pivot_table, boxplot і heatmap») в `analytics.py`:
+  * `stations_frame` — довга таблиця кількох постів з колонками `sensor_id`, `time`, `level`, `month`, `season` (метеорологічні сезони, грудень — зима).
+  * `station_statistics` — статистика по гідропостах через `groupby`: кількість відомих значень, пропуски, середнє, std, min, медіана, max.
+  * `seasonal_profile` — профіль за місяцями або сезонами через `pivot_table`: рядки — місяці (1–12) чи сезони в календарному порядку, колонки — пости, клітинка — обрана статистика.
+  * `make_monthly_boxplot_figure` — boxplot рівня по місяцях; `make_lag_heatmap_figure` — heatmap кореляцій за лагами для кількох постів (дані — результати `lag_correlation`). Обидва повертають `Figure`.
+* 8 нових тестів у `tests/test_analytics.py`, зокрема на погані дані; розділ 4 у `docs/spec.md` оновлено.
+ 
+## 2. Не зроблено
+* Справжніх даних за рік і більше в проєкті немає — у зразку лише кілька годин, тож місячний профіль на ньому дає один рядок (жовтень). Для звіту треба завантажити довший період (`fetch --period P365D`).
+* Heatmap на справжніх опадах — погодинних даних про опади досі немає (див. тиждень 5).
+* `report.ipynb` — пункт 3 спринту 2.
+ 
+## 3. Проблеми
+* `ax.boxplot` у matplotlib 3.9 сам імпортує `matplotlib.pyplot`. Наш код `pyplot` не імпортує (правило spec дотримано, `test_architecture` зелений), але з новим `pyparsing` під час тестів можуть з'явитися попередження `'parseString' deprecated` з `classic.mplstyle` — це шум бібліотеки, на результат не впливає.
+ 
+## 4. Обережно
+* Профіль поєднує однакові місяці різних років: жовтень 2026 і жовтень 2027 потрапляють в один рядок «10» — це сезонний профіль, а не хронологія (для хронології — `aggregate_by_period(..., "month")`).
+* DataFrame з `stations_frame`, `station_statistics` і `seasonal_profile` не виходять за межі `analytics.py` і ноутбука (правило 4).
+ 
+## 5. Як запустити
+```powershell
+python run_tests.py
+python -m unittest tests.test_analytics -v
+```
+ 
