@@ -103,9 +103,13 @@ python -m unittest tests.test_domain -v
 * `to_dict()` і `from_dict(data)` для `Observation`, `Series` і `ForecastResult`. Кожен словник має `"schema_version": 1` (стала `SCHEMA_VERSION`), час записується через `isoformat()`. Інша або відсутня версія, не словник, відсутній ключ, час не в ISO 8601 дають `HydroError`.
 * 15 нових тестів у `tests/test_domain.py` (класи `TestForecastResult` і `TestToDictFromDict`), серед них на погані дані: 13 випадків зіпсованого `ForecastResult`, невідомі версії схеми для всіх трьох класів, зіпсовані словники. Прогноз проходить повне коло через `json.dumps` / `json.loads`.
 * `docs/spec.md`: опис `ForecastResult` і серіалізації перенесено з розділу 0 у розділ 1.
+* `Observation` тепер `@dataclass(frozen=True)` з тими самими полями й перевірками, вони переїхали в `__post_init__`. Два спостереження з однаковими полями рівні (`==`) і мають однаковий хеш, тож їх можна класти в `set` і робити ключами `dict`; змінити поле після створення не можна, змінена копія робиться через `dataclasses.replace`, і перевірки при цьому спрацьовують знову.
+* `dataio.clean_observations`: копія в UTC тепер робиться через `dataclasses.replace(obs, timestamp=...)` замість `copy.copy` і присвоєння; `import copy` прибрано.
+* 8 нових тестів: 6 у `tests/test_domain.py` (`TestObservationIsFrozen`: рівність і хеш, заборона змінювати поля, `replace` з перевіркою, у тому числі з поганими даними, короткий `repr`) і 2 у `tests/test_dataio.py` (копія в UTC не змінює вхідне спостереження; спостереження вже в UTC повертається як є). На старому коді нові тести падають.
+* `docs/spec.md`: опис `Observation` у розділі 1 і `clean_observations` у розділі 2 оновлено, пункти прибрано з розділу 0.
 
 ## 2. Не зроблено
-* `Observation` як frozen dataclass, `Period` у `domain.py`, групи `# --- <Тема> ---` у `domain.py` — окремі картки тижня 4.
+* `Period` у `domain.py` і групи `# --- <Тема> ---` у `domain.py` — окремі картки тижня 4.
 * Запис «Тиждень 3» у цьому файлі (роль A тоді була в Бачинського) — окрема картка; його треба вставити перед цим розділом.
 
 ## 3. Ухвалені рішення
@@ -116,24 +120,30 @@ python -m unittest tests.test_domain -v
 * `schema_version` має бути саме цілим `1`: `True`, `1.0` і `"1"` відкидаються, хоча Python вважає `True == 1`.
 * `Series.to_dict()` вкладає повні `Observation.to_dict()` (з версією і `sensor_id` у кожному). Це трохи довше, зате формат спостереження один скрізь, а `Series.from_dict` перевіряє, що всі спостереження належать ряду.
 * Помилки — `HydroError`, як записано в spec. Для спостережень лишаються помилки конструктора (`SensorError`, `MissingDataError`), обидві — підкласи `HydroError`.
+* `Observation` лишив власний `__repr__` (час одним рядком ISO 8601): dataclass не замінює метод, оголошений у класі, а стандартний `repr` з `datetime.datetime(...)` довгий і гірше читається в журналі.
+* Перевірки `Observation` перенесено без змін, і помилки ті самі (`SensorError`), щоб не зламати код і тести інших ролей. Ціле `value` і далі перетворюється на `float`, тож `Observation(t, s, 2) == Observation(t, s, 2.0)`.
+* `clean_observations` не копіює спостереження, яке вже в UTC: незмінний об'єкт можна спокійно віддавати далі.
 
 ## 4. Проблеми
 * `ForecastResult` не можна хешувати (`hash()` дає `TypeError`), бо поля — списки. Покласти його в `set` чи зробити ключем `dict` не вийде; поки це нікому не потрібно.
 * NaN у `metrics` `json.dumps` записує як `NaN`. Python читає це назад, але це не стандартний JSON, і інші програми (браузер, JavaScript) такий файл не прочитають.
+* Два спостереження зі значенням NaN (різні об'єкти) не рівні, бо `nan != nan`. Пропуск у проєкті позначається `None`, а не NaN, тож на чистих даних це не трапляється.
 
 ## 5. Далі
 * Роль E: `services.run_forecast` повертає `ForecastResult(series.sensor_id, model, forecast_timestamps(...), values, metrics=...)`; для збереження прогнозу у файл — `json.dump(result.to_dict(), f)`.
 * Роль C: довірча смуга (тижні 6–7) лягає в `lower` / `upper`; межі мають бути скінченними, а `lower ≤ upper`.
-* Роль A, наступна картка: `Observation` як frozen dataclass. Методи `to_dict` / `from_dict` переносяться без змін.
+* Роль A: `Period` у `domain.py` зачіпає `services.py`, тож його краще робити після злиття PR #26 (шар `services`).
+* Хто змінював `obs.timestamp`, `obs.value` чи інше поле спостереження, тепер має писати `obs = dataclasses.replace(obs, value=...)`.
 
 ## 6. Обережно
 * `ForecastResult.timestamps` має бути з часовою зоною й без повторів. Час прогнозу з `core.forecast_timestamps` цим умовам відповідає.
 * Не змінюйте поля `ForecastResult` в обхід: нова версія робиться через `dataclasses.replace`, і перевірки при цьому спрацюють знову.
+* Пункт «`Observation` лишається змінним» з розділу «Обережно» тижня 2 більше не діє: присвоєння полю спостереження дає `dataclasses.FrozenInstanceError`.
 
 ## 7. Як запустити
 ```powershell
 $env:PYTHONPATH="src"
-python -m unittest tests.test_domain -v
+python -m unittest tests.test_domain tests.test_dataio -v
 ```
 
 ---
