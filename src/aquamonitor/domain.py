@@ -2,7 +2,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 
 class HydroError(Exception):
@@ -23,6 +23,11 @@ class MissingDataError(HydroError):
 
 class ThresholdError(HydroError):
     """Threshold violation error (not raised yet)."""
+
+
+# Aggregation period of a report: one row per day, ISO week or month.
+# The command line and the window take their choices from typing.get_args(Period).
+Period = Literal["day", "week", "month"]
 
 
 def _is_number(value: object) -> bool:

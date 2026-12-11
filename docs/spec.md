@@ -80,9 +80,6 @@ When the code is merged, its owner moves the description into the section of tha
 * **`domain.py` (role A)**:
   * `Observation` becomes a frozen dataclass with the same fields and checks (rule 9): two
     observations with equal fields are equal, and a field cannot be changed after creation.
-  * `Period = Literal["day", "week", "month"]` moves here from `analytics.py`; `analytics`,
-    `services` and `cli` import it from `domain`, and `cli` takes the choices of `--group-by`
-    from `typing.get_args(Period)`.
 * **`dataio.py` (role B)** — `read_observations(path: str) -> list[Observation]` chooses the
   parser by the file extension: `.json` → `parse_usgs_json`, `.log` → `parse_log_line` for
   every non-empty line. An unknown extension or an empty file raises `ParseError`.
@@ -132,6 +129,11 @@ When the code is merged, its owner moves the description into the section of tha
 * `UNIT_FACTORS: dict[tuple[str, str], float]` — `("ft", "m"): 0.3048`, `("in", "mm"): 25.4`.
 * `convert_units(value: float, from_unit: str, to_unit: str) -> float` — returns the value unchanged for the same unit;
   a non-number or an unknown pair of units raises `SensorError`.
+
+### Types
+* `Period = Literal["day", "week", "month"]` — aggregation period of a report (moved here from `analytics.py` in
+  week 4). `analytics`, `services` and `cli` import it from `domain`; `cli` takes the choices of `--group-by` from
+  `typing.get_args(Period)`, so a new period is added here and in `analytics` only.
 
 ### Classes
 * **`Sensor(sensor_id: str, name: str, unit: str, calibration_offset: float = 0.0)`**
@@ -251,7 +253,7 @@ Added in week 4 (role C):
 
 ## 4. Analytics (`src/aquamonitor/analytics.py`)
 
-* `Period = Literal["day", "week", "month"]`.
+* `Period` is imported from `domain` (section 1); every period has a grouping key in `analytics`.
 * `aggregate_by_period(series: Series, period: Period = "day") -> dict[str, dict[str, float | int | None]]`
   — groups observations by period and computes statistics.
   * Keys: `"YYYY-MM-DD"` (day), `"YYYY-Www"` (ISO 8601 week, e.g. 2025-12-29 belongs to `"2026-W01"`), `"YYYY-MM"` (month);
@@ -303,7 +305,8 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
 * `main() -> None` — `aquamonitor [--config FILE] <command>`, default `--config config.json`:
   * `fetch --site CODE [--period P7D] --out FILE` — downloads gauge height (`00065`) with `fetch_usgs_json`
     and saves the JSON text to `FILE`.
-  * `report --input FILE [--sensor ID] [--group-by day|week|month] [--plot PNG]` — reads a saved USGS JSON file,
+  * `report --input FILE [--sensor ID] [--group-by day|week|month] [--plot PNG]` (the choices of `--group-by` come
+    from `domain.Period`) — reads a saved USGS JSON file,
     runs `parse_usgs_json` and `clean_observations`, and prints `generate_console_report` (default `day`);
     `--plot` saves `build_level_histogram`.
   * `forecast --input FILE [--sensor ID] [--horizon HOURS] [--plot PNG]` — reads and cleans the file, fills gaps with

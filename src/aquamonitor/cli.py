@@ -1,13 +1,14 @@
 import argparse
 import sys
 from collections.abc import Callable
+from typing import get_args
 
 from aquamonitor.analytics import (
     build_level_histogram,
     build_time_series_plot,
     format_metrics_table,
 )
-from aquamonitor.domain import HydroError
+from aquamonitor.domain import HydroError, Period
 from aquamonitor.infra import AppConfig, load_config, setup_logging
 from aquamonitor.services import build_report, fetch_to_file, load_series, run_forecast
 
@@ -112,7 +113,7 @@ def main() -> None:
     report_parser.add_argument("--sensor", help="Sensor id if the file has several")
     report_parser.add_argument("--plot", help="Save a histogram of levels (PNG)")
     report_parser.add_argument(
-        "--group-by", choices=["day", "week", "month"],
+        "--group-by", choices=get_args(Period),
         help=f"Aggregation period (default {DEFAULTS.group_by})",
     )
     report_parser.set_defaults(handler=_cmd_report)
