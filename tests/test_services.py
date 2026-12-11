@@ -145,12 +145,20 @@ class TestFetchForecastAndReport(unittest.TestCase):
         self.assertIsNotNone(result.metrics)
         assert result.metrics is not None
         self.assertIn("RMSE", result.metrics)
+        assert result.lower is not None and result.upper is not None
+        self.assertEqual(len(result.lower), len(result.values))
+        self.assertEqual(len(result.upper), len(result.values))
+        for lower, predicted, upper in zip(result.lower, result.values, result.upper):
+            self.assertLessEqual(lower, predicted)
+            self.assertLessEqual(predicted, upper)
 
     def test_run_forecast_short_series_sets_metrics_to_none(self) -> None:
         loaded = load_series(str(SAMPLE))
         result = run_forecast(loaded.series, horizon_hours=12.0)
 
         self.assertIsNone(result.metrics)
+        self.assertIsNone(result.lower)
+        self.assertIsNone(result.upper)
         self.assertEqual(len(result.values), 144)
 
     def test_run_forecast_rejects_bad_horizon_or_model(self) -> None:

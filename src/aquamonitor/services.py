@@ -2,11 +2,12 @@ from dataclasses import dataclass
 
 from aquamonitor.analytics import generate_console_report
 from aquamonitor.core import (
-    evaluate_forecast,
+    calculate_metrics,
     forecast_timestamps,
     get_forecaster,
     hours_to_steps,
     linear_interpolate,
+    residual_confidence_band,
 )
 from aquamonitor.dataio import (
     clean_observations,
@@ -141,8 +142,9 @@ def run_forecast(
         model: Name of a forecast model registered in core.FORECASTERS.
 
     Returns:
-        ForecastResult: Forecast timestamps, predicted values and hold-out metrics
-            (or None if the series is not longer than the horizon).
+        ForecastResult: Timestamps, predictions, optional bounds and hold-out metrics.
+        Bounds require at least two hold-out residuals. Metrics are omitted
+        if the series is not longer than the horizon.
 
     Raises:
         ValueError: If horizon_hours is not positive, model is unknown or timestamps
@@ -161,16 +163,24 @@ def run_forecast(
     steps = hours_to_steps(stamps, horizon_hours)
     predicted = forecaster(values, steps)
     times = forecast_timestamps(stamps, steps)
-    metrics = (
-        evaluate_forecast(values, steps, forecaster)
-        if len(values) > steps
-        else None
-    )
+    metrics = None
+    lower = upper = None
+    if len(values) > steps:
+        observed = values[-steps:]
+        held_out = forecaster(values[:-steps], steps)
+        metrics = calculate_metrics(observed, held_out)
+        residuals = [actual - estimate for actual, estimate in zip(observed, held_out)]
+        band = residual_confidence_band(predicted, residuals)
+        if band is not None:
+            lower, upper = band
+
     return ForecastResult(
         sensor_id=series.sensor_id,
         model=model,
         timestamps=times,
         values=predicted,
+        lower=lower,
+        upper=upper,
         metrics=metrics,
     )
 
