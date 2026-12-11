@@ -22,6 +22,9 @@ from aquamonitor.dataio import (
     parse_usgs_json,
     read_observations,
     stream_observations,
+    gzip,
+    zipfile,
+    ArchiveReader
 )
 from aquamonitor.domain import ForecastResult, HydroError, Observation, Series
 
@@ -643,6 +646,149 @@ class TestExport(unittest.TestCase):
         with self.assertRaises(UnicodeEncodeError):
             export_csv(self.obs, self.path("x.csv"), encoding="ascii")  # Cyrillic status
 
+
+class TestArchiveReader(unittest.TestCase):
+    """Week 6: ArchiveReader context manager for .zip and .gz archives."""
+
+    LINES = [
+        "2026-10-18 12:15:00 | 01646500 | 3.80 | A",
+        "2026-10-18 12:00:00 | 01646500 | 3.72 | P",
+    ]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _path(self, name: str) -> Path:
+        return Path(self.tmp.name) / name
+
+    def test_reads_gz_log_streaming_and_sorted(self) -> None:
+        gz_path = self._path("station.log.gz")
+        content = "# comment\n" + "\n".join(self.LINES) + "\n"
+        with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+            fh.write(content)
+
+        with ArchiveReader(gz_path) as archive:
+            streamed = list(archive)
+        self.assertEqual([obs.value for obs in streamed], [3.80, 3.72])
+
+        with ArchiveReader(gz_path) as archive:
+            sorted_obs = archive.read_observations()
+        self.assertEqual([obs.value for obs in sorted_obs], [3.72, 3.80])
+
+    def test_reads_gz_json(self) -> None:
+        gz_path = self._path("usgs.json.gz")
+        with gzip.open(gz_path, "wb") as fh:
+            fh.write(SAMPLE.read_bytes())
+
+        with ArchiveReader(gz_path) as archive:
+            obs = archive.read_observations()
+        self.assertEqual(len(obs), 48)
+        self.assertEqual(obs[0].sensor_id, "USGS-01646500-00065")
+
+    def test_reads_zip_log_and_json_and_selects_member(self) -> None:
+        zip_path = self._path("bundle.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("readme.txt", "ignored")
+            zf.writestr("logs/station.log", "\n".join(self.LINES))
+            zf.writestr("usgs.json", SAMPLE.read_text(encoding="utf-8"))
+
+        # Multiple supported files require explicit member
+        with self.assertRaises(ParseError):
+            with ArchiveReader(zip_path):
+                pass
+
+        with ArchiveReader(zip_path, member="logs/station.log") as archive:
+            obs_log = archive.read_observations()
+        self.assertEqual(len(obs_log), 2)
+
+        with ArchiveReader(zip_path, member="usgs.json") as archive:
+            obs_json = archive.read_observations()
+        self.assertEqual(len(obs_json), 48)
+
+    def test_single_file_zip_works_without_member_name(self) -> None:
+        zip_path = self._path("single.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("notes.md", "metadata")
+            zf.writestr("data.log", self.LINES[0])
+
+        with ArchiveReader(zip_path) as archive:
+            obs = list(archive)
+        self.assertEqual(len(obs), 1)
+        self.assertEqual(obs[0].value, 3.80)
+
+    def test_closes_underlying_handles_even_on_error(self) -> None:
+        zip_path = self._path("bad_inside.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("station.log", f"{self.LINES[0]}\nbad line\n")
+
+        reader = ArchiveReader(zip_path)
+        with self.assertRaises(ParseError):
+            with reader as archive:
+                list(archive)
+
+        self.assertIsNone(reader._zip)
+        self.assertEqual(reader._resources, [])
+        os.remove(zip_path)  # Windows fails if the file handle was leaked
+        self.assertFalse(zip_path.exists())
+
+    def test_closes_handles_when_exception_raised_inside_with_block(self) -> None:
+        gz_path = self._path("interrupt.log.gz")
+        with gzip.open(gz_path, "wt", encoding="utf-8") as fh:
+            fh.write("\n".join(self.LINES))
+
+        reader = ArchiveReader(gz_path)
+        with self.assertRaises(RuntimeError):
+            with reader as archive:
+                it = iter(archive)
+                next(it)
+                raise RuntimeError("boom")
+
+        self.assertEqual(reader._resources, [])
+        os.remove(gz_path)
+        self.assertFalse(gz_path.exists())
+
+    def test_bad_archives_and_usage_errors_raise_parse_error(self) -> None:
+        # Unsupported archive extension
+        rar_path = self._path("data.rar")
+        rar_path.write_bytes(b"Rar!")
+        with self.assertRaises(ParseError):
+            with ArchiveReader(rar_path):
+                pass
+
+        # Gzip without inner .json/.log extension
+        plain_gz = self._path("data.gz")
+        with gzip.open(plain_gz, "wb") as fh:
+            fh.write(b"hello")
+        with self.assertRaises(ParseError):
+            with ArchiveReader(plain_gz):
+                pass
+
+        # Corrupted zip & gzip
+        corrupt_zip = self._path("broken.zip")
+        corrupt_zip.write_bytes(b"not a zip")
+        with self.assertRaises(ParseError):
+            with ArchiveReader(corrupt_zip):
+                pass
+
+        corrupt_gz = self._path("broken.log.gz")
+        corrupt_gz.write_bytes(b"not a gzip")
+        with self.assertRaises(ParseError):
+            with ArchiveReader(corrupt_gz) as archive:
+                list(archive)
+
+        # Missing file
+        with self.assertRaises(ParseError):
+            with ArchiveReader(self._path("absent.zip")):
+                pass
+
+        # Calling methods outside 'with'
+        valid_gz = self._path("valid.log.gz")
+        with gzip.open(valid_gz, "wt", encoding="utf-8") as fh:
+            fh.write(self.LINES[0])
+        reader = ArchiveReader(valid_gz)
+        with self.assertRaises(ParseError):
+            reader.read_observations()
 
 if __name__ == "__main__":
     unittest.main()

@@ -222,6 +222,13 @@ When the code is merged, its owner moves the description into the section of tha
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
 * `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
 * `stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]` — a generator over a station log: reads
+* `ArchiveReader(path: str | os.PathLike[str], member: str | None = None)` — context manager (`__enter__` / `__exit__`)
+  for `.zip` and `.gz` archives wrapping `.json` or `.log` data (e.g. `station.log.gz` or a `.zip` archive).
+  Inside `with ArchiveReader(path) as archive:`, iterating (`for obs in archive`) yields observations lazily for `.log`
+  files without loading the archive into memory, and `archive.read_observations()` returns all observations sorted by
+  `(sensor_id, timestamp)`. Underlying file and archive handles are always closed on exit, even when an exception
+  occurs; unsupported archive/inner extensions, missing files, corrupted archives, ambiguous `.zip` members or
+  malformed records raise `ParseError`.
   the file line by line (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every line in file order,
   unsorted, so the memory does not grow with the size of the file. Empty lines and `#` comments are skipped, as in
   `read_observations`. The file is closed when the generator is exhausted or closed.

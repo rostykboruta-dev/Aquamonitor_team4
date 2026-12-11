@@ -1,18 +1,24 @@
 import codecs
 import csv
 import dataclasses
+import gzip
+import io
 import json
 import math
 import os
 import random
 import re
 import statistics
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import IO, Any
 
 from aquamonitor.domain import (
     SCHEMA_VERSION, ForecastResult, HydroError, Observation, SensorError, convert_units,
@@ -24,6 +30,7 @@ MAX_PAGES = 100
 
 GAUGE_HEIGHT = "00065"
 
+_SUPPORTED_DATA_EXTS = {".json", ".log"}
 
 def _site_id(site: str) -> str:
     """Returns the site id in upper case.
@@ -318,6 +325,185 @@ def stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]:
                 yield observation
         except (OSError, UnicodeDecodeError) as exc:
             raise ParseError(f"cannot read log {file_path} after line {line_no}: {exc}") from exc
+
+
+# --- Archive reading ---
+
+
+def _iter_log_stream(stream: IO[str], source_label: str) -> Iterator[Observation]:
+    """Yield observations line by line from an open text stream."""
+    line_no = 0
+    try:
+        for line_no, line in enumerate(stream, start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            try:
+                observation = parse_log_line(line)
+            except ParseError as exc:
+                raise ParseError(f"{source_label}:{line_no}: {exc}") from exc
+            yield observation
+    except (OSError, UnicodeDecodeError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
+        raise ParseError(
+            f"cannot read archive {source_label} after line {line_no}: {exc}"
+        ) from exc
+
+
+class ArchiveReader:
+    """Context manager for reading observations from `.zip` and `.gz` archives.
+
+    Supports `.gz` files wrapping `.json` or `.log` (e.g. ``station.log.gz``)
+    and `.zip` archives containing a `.json` or `.log` member. All underlying
+    file handles are guaranteed to close on exit, even when an error occurs.
+
+    Args:
+        path: Path to a `.zip` or `.gz` archive.
+        member: Optional member name inside a `.zip` archive (required if the
+            archive holds multiple `.json`/`.log` files).
+    """
+
+    def __init__(self, path: str | os.PathLike[str], member: str | None = None) -> None:
+        self.path = Path(path)
+        self.member = member
+        self._resources: list[IO[Any]] = []
+        self._zip: zipfile.ZipFile | None = None
+        self._inner_ext: str = ""
+        self._source_label: str = str(self.path)
+        self._entered = False
+        self._consumed = False
+
+    def __enter__(self) -> "ArchiveReader":
+        if self._entered:
+            raise ParseError(f"archive {self.path} is already open.")
+        ext = self.path.suffix.lower()
+        if ext not in {".zip", ".gz"}:
+            raise ParseError(
+                f"unsupported archive extension {self.path.suffix!r} for {self.path}"
+            )
+        try:
+            if ext == ".gz":
+                self._open_gz()
+            else:
+                self._open_zip()
+        except Exception:
+            self.close()
+            raise
+        self._entered = True
+        return self
+
+    def _open_gz(self) -> None:
+        if self.member is not None:
+            raise ParseError("member parameter is supported only for .zip archives.")
+        inner_name = self.path.with_suffix("").name
+        inner_ext = Path(inner_name).suffix.lower()
+        if inner_ext not in _SUPPORTED_DATA_EXTS:
+            raise ParseError(
+                f"unsupported inner file extension {Path(inner_name).suffix!r} in {self.path}"
+            )
+        try:
+            gz_stream = gzip.open(self.path, "rt", encoding="utf-8-sig")
+        except OSError as exc:
+            raise ParseError(f"cannot open gzip archive {self.path}: {exc}") from exc
+        self._resources.append(gz_stream)
+        self._inner_ext = inner_ext
+        self._source_label = f"{self.path}:{inner_name}"
+
+    def _open_zip(self) -> None:
+        try:
+            zf = zipfile.ZipFile(self.path, "r")
+        except (OSError, zipfile.BadZipFile) as exc:
+            raise ParseError(f"cannot open zip archive {self.path}: {exc}") from exc
+        self._zip = zf
+
+        candidates = [
+            info.filename
+            for info in zf.infolist()
+            if not info.is_dir()
+            and not info.filename.startswith("__MACOSX/")
+            and Path(info.filename).suffix.lower() in _SUPPORTED_DATA_EXTS
+        ]
+        if self.member is not None:
+            if self.member not in candidates:
+                raise ParseError(
+                    f"member {self.member!r} not found in {self.path}; "
+                    f"available: {', '.join(candidates) or 'none'}"
+                )
+            chosen = self.member
+        else:
+            if not candidates:
+                raise ParseError(f"no .json or .log files found in {self.path}")
+            if len(candidates) > 1:
+                raise ParseError(
+                    f"several data files in {self.path}, choose one with member: "
+                    f"{', '.join(candidates)}"
+                )
+            chosen = candidates[0]
+
+        try:
+            raw_stream = zf.open(chosen, "r")
+        except (OSError, KeyError, zipfile.BadZipFile) as exc:
+            raise ParseError(f"cannot open member {chosen!r} in {self.path}: {exc}") from exc
+        self._resources.append(raw_stream)
+        text_stream = io.TextIOWrapper(raw_stream, encoding="utf-8-sig")
+        self._resources.append(text_stream)
+        self._inner_ext = Path(chosen).suffix.lower()
+        self._source_label = f"{self.path}:{chosen}"
+
+    def _active_text_stream(self) -> IO[str]:
+        if not self._entered or not self._resources:
+            raise ParseError("ArchiveReader must be used inside a 'with' block.")
+        if self._consumed:
+            raise ParseError(f"archive {self.path} has already been read.")
+        self._consumed = True
+        return self._resources[-1]
+
+    def iter_observations(self) -> Iterator[Observation]:
+        """Yield observations from the open archive without loading `.log` files into memory."""
+        stream = self._active_text_stream()
+        if self._inner_ext == ".log":
+            yield from _iter_log_stream(stream, self._source_label)
+            return
+        try:
+            text = stream.read()
+        except (OSError, UnicodeDecodeError, EOFError, zlib.error, zipfile.BadZipFile) as exc:
+            raise ParseError(f"cannot read archive {self._source_label}: {exc}") from exc
+        if not text.strip():
+            raise ParseError(f"empty observation file in archive: {self._source_label}")
+        yield from parse_usgs_json(text)
+
+    def __iter__(self) -> Iterator[Observation]:
+        return self.iter_observations()
+
+    def read_observations(self) -> list[Observation]:
+        """Read all observations from the archive, sorted by `(sensor_id, timestamp)`."""
+        observations = list(self.iter_observations())
+        if not observations:
+            raise ParseError(f"no observations found in archive {self._source_label}")
+        return sorted(observations, key=lambda obs: (obs.sensor_id, obs.timestamp))
+
+    def close(self) -> None:
+        """Close all open streams and the archive handle."""
+        while self._resources:
+            resource = self._resources.pop()
+            try:
+                resource.close()
+            except Exception:
+                pass
+        if self._zip is not None:
+            try:
+                self._zip.close()
+            except Exception:
+                pass
+            self._zip = None
+        self._entered = False
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
+        self.close()
 
 
 def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
