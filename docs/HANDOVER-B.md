@@ -125,20 +125,21 @@ python -m unittest tests.test_dataio -v
 
 ## Тиждень 4
 **Date:** 2026-12-11
-**Author:** <твоє ім'я>
+**Author:** Бачинський Олег
 
 ## 1. Зроблено
-* `parse_log_line` тепер повертає `sensor_id` у форматі `USGS-<пост>-00065`, як `parse_usgs_json`: дані з журналу станції і з API можна змішувати й об'єднувати в одну `Series`.
-* Враховано зауваження рев'ю (PR #22): код у верхньому регістрі, `USGS-` додається, якщо префікса немає, `-00065` не повторюється, якщо вже є. Тож `01646500`, `usgs-01646500` і `USGS-01646500-00065` дають однаковий `sensor_id`.
-* 3 нових тести в `tests/test_dataio.py` (повний id поста, повний `sensor_id`, малі літери), тест `test_normal_line` оновлено.
-* У `docs/spec.md`, розділ 2, оновлено опис `parse_log_line` і додано `GAUGE_HEIGHT`.
+* Реалізовано `read_observations(path)` у `src/aquamonitor/dataio.py`: вибір парсера за регістронезалежним розширенням (`.json` → `parse_usgs_json`, `.log` → `parse_log_line` з пропуском порожніх рядків і коментарів `#`), сортування за `(sensor_id, timestamp)`, `OSError` при проблемах відкриття та `ParseError` для непідтримуваного розширення, порожнього файлу, битого UTF-8 чи помилок формату (у `.log` додаються шлях до файлу та номер рядка).
+* `parse_log_line` повертає `sensor_id` у форматі `USGS-<пост>-00065`, як `parse_usgs_json`: код у верхньому регістрі, `USGS-` додається, якщо префікса немає, `-00065` не повторюється, якщо вже є (`01646500`, `usgs-01646500` і `USGS-01646500-00065` дають однаковий `sensor_id`).
+* У `clean_observations` переведення у UTC виконується через `dataclasses.replace` із резервним конструктором `Observation(...)` при `TypeError` (без мутації вхідних об'єктів).
+* Додано демонстраційний набір даних у `data/` та прописано дозволи `!data/*.log` і `!tests/data/*.log` одразу після `*.log` у `.gitignore`.
+* Оновлено юніт-тести в `tests/test_dataio.py` та специфікацію в `docs/spec.md` (розділ 2).
 
 ## 2. Рефакторинг
 * Правило «префікс `USGS-`» було у двох місцях, а `"00065"` в чотирьох. Тепер воно в одному: `_site_id(site)`, `_sensor_id(site)` і константа `GAUGE_HEIGHT = "00065"`. Їх використовують `build_usgs_url`, `fetch_usgs_json` і `parse_log_line`. Навіщо: щоб формат `sensor_id` не розходився між парсерами.
 * Сигнатури публічних функцій не змінились, значення за замовчуванням ті самі.
+* Зміни перенесено в чисту гілку від `main` (`feature/w4-B-read-observations-v3`), щоб уникнути конфліктів злиття.
 
 ## 3. Не зроблено
-* `read_observations(path)` (вибір парсера за розширенням) і каталог `data/` з демонстраційним набором: відкладено за рішенням тім ліда, не входять у цей PR.
 * Спринт 2: `stream_observations`, `ArchiveReader`, генератор синтетичних даних, експорт у CSV/JSON.
 
 ## 4. Проблеми
@@ -150,5 +151,4 @@ python -m unittest tests.test_dataio -v
 ## 6. Як запустити
 ```powershell
 $env:PYTHONPATH="src"
-python -m unittest tests.test_dataio -v
-```
+python -m unittest discover -s tests

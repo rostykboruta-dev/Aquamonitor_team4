@@ -58,6 +58,10 @@ cover/
 
 # Django stuff:
 *.log
+!data/
+!data/*.log
+!tests/data/
+!tests/data/*.log
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
