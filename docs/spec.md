@@ -5,9 +5,8 @@
 ## 0. Architecture
 
 The package follows a layered architecture: a module may import only from the layers below
-it, never from a layer above or from a module beside it. The scenarios that used to live in
-`cli.py` move to a new application layer, `services.py`, so the CLI, the tkinter window and
-the Jupyter report call the same functions.
+it, never from a layer above or from a module beside it. The application layer `services.py`
+provides shared scenarios for the CLI, the tkinter window and the Jupyter report.
 
 ```
 cli.py    ui.py    notebooks/report.ipynb       presentation
@@ -66,49 +65,12 @@ needed.
 8. **Types shared between modules live in `domain.py` and in this file.** Changing them needs
    a pull request reviewed by the whole team.
 9. **Values are frozen dataclasses.** Data that is created once and then only read or compared
-   (`Observation`, `ForecastResult`, `LoadedSeries`, later `Threshold` and `AlertEvent`) is a
+   (`Observation`, `ForecastResult`, `LoadedSeries`, `Threshold` and `AlertEvent`) is a
    `@dataclass(frozen=True)` with its checks in `__post_init__`; a changed copy is made with
    `dataclasses.replace`. Classes with their own behaviour (`Series`, `Station`, `Basin`, the
    sensors) stay ordinary classes.
 10. **Modules are grouped by topic.** Related functions stand together under a
     `# --- <Topic> ---` comment, and private helpers stand next to the functions that use them.
-
-### Interfaces agreed for week 4
-
-When the code is merged, its owner moves the description into the section of that module.
-
-* **`dataio.py` (role B)** — `read_observations(path: str) -> list[Observation]` chooses the
-  parser by the file extension: `.json` → `parse_usgs_json`, `.log` → `parse_log_line` for
-  every non-empty line. An unknown extension or an empty file raises `ParseError`.
-  * One gauge has one `sensor_id` in every source, `<agency>-<site>-<parameter>`:
-    `parse_log_line` turns the site `01646500` into `USGS-01646500-00065`, as
-    `parse_usgs_json` does (log values are gauge height; a site that already has an agency
-    prefix keeps it).
-* **`cli.py` (role E)** — a command is bound to its handler with
-  `subparser.set_defaults(handler=...)` instead of an `if` / `elif` chain.
-* **`services.py` (role E)**:
-  * Every scenario is decorated with `infra.log_call` and `infra.timed`; they move here from
-    `cli._run_*`.
-  * `LoadedSeries`, a frozen dataclass: `series: Series`, `rejected: list[str]` (the log of records
-    rejected by `clean_observations`), `sensors: list[str]` (every sensor id found in the
-    file).
-  * `load_series(path: str, sensor_id: str | None = None) -> LoadedSeries` —
-    `read_observations`, `clean_observations` and the choice of one sensor. No observations,
-    several sensors without `sensor_id`, or an unknown sensor raise `HydroError`.
-  * `fetch_to_file(site: str, period: str, out_path: str) -> int` — downloads gauge height
-    with `fetch_usgs_json`, saves the JSON text to `out_path` and returns the number of
-    records.
-  * `run_forecast(series: Series, horizon_hours: float, model: str = "naive") -> ForecastResult`
-  — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
-  with `get_forecaster(model)`. It computes `metrics` on the last `steps` points held out
-  from the model fit. The same predictions give the residuals (observed minus predicted)
-  used to set `lower` and `upper`. Both bounds are `None` with fewer than two residuals.
-  If the series is no longer than the horizon, `metrics` is also `None`.
-  `horizon_hours <= 0` raises `ValueError`.
-  * `build_report(series: Series, period: Period = "day") -> str` — returns
-    `generate_console_report`.
-  * `check_alerts(series, thresholds)` is added in sprint 2, after `Threshold` appears in
-    `domain.py`.
 
 ---
 
@@ -194,16 +156,17 @@ When the code is merged, its owner moves the description into the section of tha
     not finite numbers or do not grow raise `ThresholdError`.
 * **`AlertEvent`** — a frozen dataclass: `sensor_id: str`, `level: AlertLevel`, `start: datetime`, `end: datetime`
   (times of the first and the last observation of the episode), `peak: float` (the highest value in it).
-* The alarm panel of the window (role E) shows `threshold.level_of(...)` of the last value; `services.check_alerts`
-  (role E) returns `threshold.evaluate(series)`.
+* The window's alarm panel uses `threshold.level_of(...)` and `threshold.evaluate(series)` directly.
 
 ### Serialization
 * `SCHEMA_VERSION = 1`.
-* `to_dict() -> dict` of `Observation`, `Series` and `ForecastResult` returns plain values, ready for `json.dumps`.
+* `to_dict() -> dict` of `Observation`, `Series`, `ForecastResult` and `Threshold` returns plain values.
   Every dictionary carries `"schema_version": 1`; times are `datetime.isoformat()` strings.
   * `Observation` — `timestamp`, `sensor_id`, `value`, `status`.
   * `Series` — `sensor_id` and `observations`, the list of `Observation.to_dict()`.
-  * `ForecastResult` — its seven fields; `lower`, `upper` and `metrics` may be `None`.
+  * `ForecastResult` — its fields; `lower`, `upper` and `metrics` may be `None`. Metrics can include NaN;
+    Python's default `json.dumps` writes NaN as a non-standard token, which strict JSON readers may reject.
+  * `Threshold` — `watch`, `warning`, `danger`.
 * `from_dict(data: dict)` (a class method of each of them) builds the object back with the checks of its constructor.
   * Data that is not a `dict`, a `schema_version` other than the integer `1` (also a missing one, `"1"`, `1.0` or
     `True`), a missing key or a time that is not an ISO 8601 string raise `HydroError`.
@@ -225,24 +188,28 @@ When the code is merged, its owner moves the description into the section of tha
 **Implemented**
 * `ParseError(HydroError)` — read or parse error (network failures too).
 * `GAUGE_HEIGHT = "00065"` — USGS parameter code of the gauge height, the default `parameter` below and the suffix of `sensor_id`.
+* `USGS_URL` — base URL of the USGS continuous-items API used by `build_usgs_url`.
 * `build_usgs_url(site, parameter=GAUGE_HEIGHT, period="P7D") -> str` — request URL; site "01646500" or "usgs-01646500" becomes "USGS-01646500".
 * `fetch_usgs_json(site, parameter=GAUGE_HEIGHT, period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
 * `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
-* `stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]` — a generator over a station log: reads
-* `ArchiveReader(path: str | os.PathLike[str], member: str | None = None)` — context manager (`__enter__` / `__exit__`)
-  for `.zip` and `.gz` archives wrapping `.json` or `.log` data (e.g. `station.log.gz` or a `.zip` archive).
-  Inside `with ArchiveReader(path) as archive:`, iterating (`for obs in archive`) yields observations lazily for `.log`
-  files without loading the archive into memory, and `archive.read_observations()` returns all observations sorted by
-  `(sensor_id, timestamp)`. Underlying file and archive handles are always closed on exit, even when an exception
-  occurs; unsupported archive/inner extensions, missing files, corrupted archives, ambiguous `.zip` members or
-  malformed records raise `ParseError`.
-  the file line by line (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every line in file order,
+* `read_observations(path: str | os.PathLike[str]) -> list[Observation]` — reads `.json` or `.log`, selecting the
+  parser by case-insensitive extension. Log comments and blank lines are skipped; results are sorted by
+  `(sensor_id, timestamp)`. Unsupported formats, empty files, decoding and parsing errors raise `ParseError`;
+  file access errors raise `OSError`.
+* `stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]` — reads a station log line by line
+  (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every line in file order,
   unsorted, so the memory does not grow with the size of the file. Empty lines and `#` comments are skipped, as in
   `read_observations`. The file is closed when the generator is exhausted or closed.
   Nothing happens until the first `next()`: a file that cannot be opened or read, text that is not UTF-8 and a line
   that is not in the log format raise `ParseError` from `next()` (`<file>:<line number>: ...` for a bad line); the
   observations before a bad line have already been yielded. An empty file yields nothing.
+* `ArchiveReader(path: str | os.PathLike[str], member: str | None = None)` — context manager (`__enter__` / `__exit__`)
+  for `.zip` and `.gz` archives wrapping `.json` or `.log` data (e.g. `station.log.gz` or a `.zip` archive).
+  Inside `with ArchiveReader(path) as archive:`, iterating (`for obs in archive`) yields observations lazily for `.log`
+  files; `archive.iter_observations()` is the equivalent explicit method, and `archive.read_observations()` returns
+  a sorted list. `archive.close()` closes the open handles; the context manager also closes them on exit or error.
+  Unsupported extensions, missing files, corrupted archives, ambiguous members and malformed data raise `ParseError`.
 * `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. An observation that is not in UTC is replaced by a UTC copy made with `dataclasses.replace`; the input observations are not changed. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
@@ -290,6 +257,7 @@ Added in week 2 (role C):
   the median interval between timestamps (5-minute data: 12 hours = 144 steps).
 
 Added in week 3 (role C):
+* `INTERPOLATORS` maps `"linear"` and `"nearest"` to their interpolation functions.
 * `evaluate_forecast(values: list[float], horizon: int, forecaster=naive_forecast) -> dict[str, float]` — holds out the last `horizon` points, forecasts them from the rest and returns the `calculate_metrics` result; this is what `forecast` in the CLI calls for Demonstration 1. The series must be longer than `horizon` and without gaps.
 * `walk_forward(values: list[float], horizon: int, min_train: int, forecaster=naive_forecast) -> dict[str, float]` — moves the cut forward by `horizon` points from `min_train`, forecasts the next `horizon` points each time and averages the metrics (windows where a metric is `NaN` are left out of its average); a too short series raises `ValueError`.
 * `forecast_timestamps(timestamps: list[datetime], steps: int) -> list[datetime]` — times of the next `steps` forecast points, step = median interval; used to draw "facts + forecast" on the time axis.
@@ -297,7 +265,8 @@ Added in week 3 (role C):
 Added in week 4 (role C):
 * `Forecaster = Callable[[list[float], int], list[float]]` — the type of every forecast model: history and number of
   steps in, forecast out; `evaluate_forecast` and `walk_forward` take `forecaster: Forecaster`.
-* `FORECASTERS: dict[str, Forecaster]` — models by name, now `{"naive": naive_forecast}`. A new model is added here
+* `Vector` is the NumPy floating-array type alias used for regression computations inside `core`.
+* `FORECASTERS: dict[str, Forecaster]` — models by name: `"naive"`, `"ols"` and `"ar"`. A new model is added here
   and must work with `evaluate_forecast` and `walk_forward` unchanged; a test runs every registered model through them.
 * `get_forecaster(name: str) -> Forecaster` — returns the model; an unknown name raises `ValueError` that lists the
   available names.
@@ -407,10 +376,6 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
   and `upper` when both are available. The shaded area is labelled `"Confidence band"`.
 * `make_level_histogram_figure(series: Series, bins: int = 20, unit: str = "m") -> Figure` — the same histogram as
   `build_level_histogram`, returned instead of saved.
-* `make_time_series_figure(series: Series, forecast: ForecastResult | list[tuple[datetime, float]] | None = None,
-  unit: str = "m") -> Figure` — returns a chart with the `"Observed"` line and, when given a forecast, the
-  `"Forecast"` line. Since week 8, it also accepts a `ForecastResult` and shades the area between `lower`
-  and `upper` when both are available. The shaded area is labelled `"Confidence band"`.
 * Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
   keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
 
@@ -435,14 +400,37 @@ notebook, rule 4):
 
 ---
 
-## 5. Infrastructure and CLI (`src/aquamonitor/infra.py`, `cli.py`)
+## 5. Services, infrastructure and presentation
+
+### `services.py`
+* `LoadedSeries` — frozen dataclass with `series: Series`, `rejected: list[str]` (cleaning log) and
+  `sensors: list[str]` (all sensor IDs found in the input).
+* `make_level_gauge(sensor_id, level_range=None, *, name="Level Gauge", unit="m", calibration_offset=0.0,
+  max_depth=15.0) -> LevelGauge` — constructs a gauge with the optional configured range.
+* `load_series(path: str, sensor_id: str | None = None) -> LoadedSeries` — reads `.json` or `.log`, cleans
+  observations and selects one sensor. Missing observations, an unknown sensor or an ambiguous selection raise
+  `HydroError`; file access errors raise `OSError`.
+* `fetch_to_file(site: str, period: str, out_path: str) -> int` — fetches gauge data, writes JSON and returns
+  the number of observations.
+* `run_forecast(series: Series, horizon_hours: float, model: str = "naive") -> ForecastResult` — interpolates gaps,
+  selects a registered model, forecasts and calculates metrics on held-out points. When at least two residuals are
+  available, it sets `lower` and `upper` using `residual_confidence_band`; otherwise the bounds are `None`.
+  Metrics are `None` if the series is no longer than the horizon. Invalid horizons or model names raise `ValueError`.
+* `build_report(series: Series, period: Period = "day") -> str` — returns the formatted aggregation report.
+  The four application scenarios (`load_series`, `fetch_to_file`, `run_forecast`, `build_report`) use `@log_call`
+  and `@timed`.
 
 ### `infra.py`
 * `logger` — the `"aquamonitor"` logger used by the whole package.
+* `CONFIG_SECTION = "aquamonitor"` — INI section read by `load_config`.
 * `setup_logging(log_filename: str = "aquamonitor.log") -> None` — writes INFO and higher to the file
   (UTF-8, `asctime levelname name: message`); called once at the start of `main()`.
 * `@timed` — logs the execution time of the function at INFO, also when it raises.
 * `@log_call` — logs every call and, if the function raises, the exception with its traceback, then re-raises it.
+* `@retry(attempts, *, delay=0.0, exceptions=(Exception,))` — retries selected exceptions up to `attempts`, logging
+  before each retry and sleeping `delay` seconds; invalid arguments raise `ValueError`.
+* `@cached` — caches results by hashable positional and keyword arguments; unhashable arguments bypass the cache.
+  The decorated function exposes `cache_clear()`.
 * `AppConfig` — frozen dataclass with the default of every setting: `period: str = "P7D"`,
   `group_by: str = "day"`, `horizon: float = 12.0` (hours). `period` and `group_by` must be
   non-empty strings and `horizon` a positive finite number (not `bool`), otherwise `ValueError`;
@@ -460,6 +448,7 @@ notebook, rule 4):
     another extension or an invalid value (for example `horizon <= 0`) raises `ValueError`.
 
 ### `cli.py`
+* `DEFAULTS = AppConfig()` supplies help-text defaults; `Handler` is the callable type for command handlers.
 * `main()` reads the settings once with `infra.load_config`; `period` (for `fetch`),
   `group_by` (for `report`) and `horizon` in hours (for `forecast`) come from `AppConfig`,
   and a command-line argument wins over the configuration. The defaults in the help texts
@@ -468,8 +457,8 @@ notebook, rule 4):
   * `fetch --site CODE [--period P7D] --out FILE` — downloads gauge height (`00065`) with `fetch_usgs_json`
     and saves the JSON text to `FILE`.
   * `report --input FILE [--sensor ID] [--group-by day|week|month] [--plot PNG]` (the choices of `--group-by` come
-    from `domain.Period`) — reads a saved USGS JSON file,
-    runs `parse_usgs_json` and `clean_observations`, and prints `generate_console_report` (default `day`);
+    from `domain.Period`) — reads a saved USGS JSON or station log file via `services.load_series` and prints
+    `services.build_report` (default `day`);
     `--plot` saves `build_level_histogram`.
   * `forecast --input FILE [--sensor ID] [--horizon HOURS] [--plot PNG]` — reads and cleans the file, fills gaps with
     `linear_interpolate`, converts hours to steps with `hours_to_steps` and prints a naive forecast (default 12 hours);
@@ -506,6 +495,12 @@ Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
   (start not before end, end in the future, more than 366 days, horizon outside 1–48 h).
 * `thread_runner(root)` runs the download in a thread and returns its result to the window through
   `root.after`.
+* `describe_forecast(series, result) -> str` formats the forecast and held-out metrics. `run_now(job, on_done,
+  on_error)` runs a job synchronously; `Runner` describes this callback interface, and `View` is the presenter
+  protocol implemented by `MainWindow`. `MainWindow.bind(on_load, on_forecast, on_inputs_changed)` connects
+  controls, while `MainPresenter.on_inputs_changed()` invalidates the current data.
+* `main()` loads configuration and starts the window; `STATIONS`, `MAX_DAYS`, `HORIZON_HOURS` and `ALERT_COLORS`
+  define the offered station, input limits and indicator colors.
 
 Chart and alarm panel (week 6, role E):
 * `MainPresenter(..., threshold: Threshold | None = None)`; `ui.main` builds the `Threshold` from
@@ -516,6 +511,3 @@ Chart and alarm panel (week 6, role E):
   dataclass; `level` is `None` when there is no value or no threshold.
 * `MainWindow` draws the `Figure` with `FigureCanvasTkAgg` to the right of the controls and colors each
   indicator by `ALERT_COLORS` (grey unknown, green NORMAL, yellow WATCH, orange WARNING, red DANGER).
-
-Planned (week 3, role E):
-* `@retry(n)` for network errors in `fetch`, `@cached`; `level_range` for `LevelGauge` read from the configuration.

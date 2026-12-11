@@ -63,6 +63,8 @@ aquamonitor-gui
 python run_tests.py
 ```
 
+Або стандартно: `python -m unittest discover -s tests`.
+
 ## Jupyter-звіт
 
 Встановіть пакет (`pip install -e .`) та JupyterLab (`pip install jupyterlab`),
@@ -70,8 +72,6 @@ python run_tests.py
 Звіт використовує локальний зразок USGS і не потребує мережі для отримання даних.
 Експортовані таблиці точності моделей і часу ковзних статистик зберігаються в
 `notebooks/output/`; каталог можна змінити змінною `AQUAMONITOR_REPORT_DIR`.
-
-Або стандартно: `python -m unittest discover -s tests`.
 
 ## Команди
 
@@ -93,7 +93,7 @@ aquamonitor forecast --input data.json --horizon 12 --plot forecast.png
 
 Пакет побудований за шарами з односпрямованими залежностями зверху вниз (перевіряється тестами через `ast`):
 
-- **presentation** (`cli.py`, у спринті 2 також `ui.py` та `notebooks/report.ipynb`) — розбір аргументів CLI, вивід у консоль та збереження графіків;
+- **presentation** (`cli.py`, `ui.py`, `notebooks/report.ipynb`) — CLI, вікно та Jupyter-звіт;
 - **application** (`services.py`) — наскрізні сценарії (`load_series`, `fetch_to_file`, `run_forecast`, `build_report`), спільні для CLI, GUI та Jupyter-звіту;
 - **logic** (`dataio.py`, `core.py`, `analytics.py`) — завантаження й очищення даних, інтерполяція, прогноз і агрегації;
 - **model** (`domain.py`) — сутності предметної області (`Observation`, `Series`, `Sensor`, `ForecastResult`) та ієрархія винятків `HydroError`;
@@ -103,7 +103,9 @@ aquamonitor forecast --input data.json --horizon 12 --plot forecast.png
 ## Структура
 
 ```
-src/aquamonitor/  domain.py dataio.py core.py analytics.py cli.py infra.py __main__.py
+src/aquamonitor/  domain.py dataio.py core.py analytics.py services.py cli.py ui.py infra.py __main__.py
+data/             приклади даних для роботи без мережі
+notebooks/        Jupyter-звіт
 tests/            test_<модуль>.py, data/ — зразок відповіді USGS
 docs/             spec.md (інтерфейси), HANDOVER-A..E.md (журнали передачі)
 run_tests.py      запуск усіх тестів
