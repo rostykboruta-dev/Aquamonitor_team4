@@ -14,6 +14,25 @@ USGS_URL = "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/item
 
 MAX_PAGES = 100
 
+GAUGE_HEIGHT = "00065"
+
+
+def _site_id(site: str) -> str:
+    """Returns the site id in upper case.
+
+    "USGS-" is added if the id has no agency prefix.
+    """
+    site = site.upper()
+    return site if "-" in site else f"USGS-{site}"
+
+
+def _sensor_id(site: str) -> str:
+    """Returns "<site id>-00065"; the suffix is not repeated if it is already there."""
+    site_id = _site_id(site)
+    suffix = f"-{GAUGE_HEIGHT}"
+    return site_id if site_id.endswith(suffix) else site_id + suffix
+
+
 _LOG_RE = re.compile(
     r"^\s*(?P<time>\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2})?)"
     r"\s*\|\s*(?P<site>[A-Za-z0-9-]+)"
@@ -52,7 +71,7 @@ def _next_url(document: object, base_url: str) -> str | None:
     return None
 
 
-def fetch_usgs_json(site: str, parameter: str = "00065", period: str = "P7D",
+def fetch_usgs_json(site: str, parameter: str = GAUGE_HEIGHT, period: str = "P7D",
                     timeout: float = 30.0) -> str:
     """Downloads measurements from the USGS Water Data API and returns the JSON text.
 
@@ -94,7 +113,7 @@ def fetch_usgs_json(site: str, parameter: str = "00065", period: str = "P7D",
                        "numberReturned": len(features)})
 
 
-def build_usgs_url(site: str, parameter: str = "00065", period: str = "P7D") -> str:
+def build_usgs_url(site: str, parameter: str = GAUGE_HEIGHT, period: str = "P7D") -> str:
     """Builds the request URL for the measurements of one site and parameter.
 
     Args:
@@ -108,8 +127,7 @@ def build_usgs_url(site: str, parameter: str = "00065", period: str = "P7D") -> 
     site = site.strip()
     if not site:
         raise ValueError("site must not be empty.")
-    if "-" not in site:
-        site = f"USGS-{site}"
+    site = _site_id(site)
     query = {"f": "json", "monitoring_location_id": site, "parameter_code": parameter,
              "time": period, "limit": 10_000, "skipGeometry": "true"}
     return f"{USGS_URL}?{urllib.parse.urlencode(query)}"
@@ -177,8 +195,9 @@ def parse_log_line(line: str) -> Observation:
     Format: ``<time> | <site> | <value or --> | <flag>``, e.g.
     ``2026-10-18 12:00:00 | 01646500 | 3.72 | A``. Time without an offset is UTC;
     ``--`` means a missing value; flag is A, P or E. The sensor_id is
-    "USGS-<site>-00065", as in parse_usgs_json: the site code gets the "USGS-"
-    prefix (unless it already has one) and the "-00065" gauge height suffix.
+    "USGS-<site>-00065", as in parse_usgs_json: the site code is upper-cased,
+    gets the "USGS-" prefix (unless it already has one) and the "-00065" gauge
+    height suffix (unless it already has it).
 
     Raises:
         ParseError: If the line does not match the format or the time is invalid.
@@ -197,9 +216,8 @@ def parse_log_line(line: str) -> Observation:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
     raw = match["value"]
     value = None if raw == "--" else float(raw)
-    site = match["site"] if "-" in match["site"] else f"USGS-{match['site']}"
-    return Observation(timestamp.astimezone(timezone.utc), f"{site}-00065", value,
-                       _FLAGS[match["flag"]])
+    return Observation(timestamp.astimezone(timezone.utc),
+                       _sensor_id(match["site"]), value, _FLAGS[match["flag"]])
 
 
 def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
@@ -285,4 +303,3 @@ def clean_observations(
         obs = kept[index]
         rejected.append(f"{obs.sensor_id} {obs.timestamp.isoformat()}: {spikes[index]}")
     return [obs for i, obs in enumerate(kept) if i not in spikes], rejected
-
