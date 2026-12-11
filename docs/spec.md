@@ -77,15 +77,7 @@ needed.
 
 When the code is merged, its owner moves the description into the section of that module.
 
-* **`domain.py` (role A)** — `ForecastResult`, a frozen dataclass:
-  `sensor_id: str`, `model: str`, `timestamps: list[datetime]`, `values: list[float]`,
-  `lower: list[float] | None = None`, `upper: list[float] | None = None`,
-  `metrics: dict[str, float] | None = None`.
-  * Lists of different lengths, or `lower` greater than `upper` at any point, raise
-    `HydroError`.
-  * `to_dict() -> dict` and `from_dict(data: dict)` for `Observation`, `Series` and
-    `ForecastResult`; every dictionary carries `"schema_version": 1`, and an unknown version
-    raises `HydroError`.
+* **`domain.py` (role A)**:
   * `Observation` becomes a frozen dataclass with the same fields and checks (rule 9): two
     observations with equal fields are equal, and a field cannot be changed after creation.
   * `Period = Literal["day", "week", "month"]` moves here from `analytics.py`; `analytics`,
@@ -172,6 +164,28 @@ When the code is merged, its owner moves the description into the section of tha
   * `get_valid_observations() -> list[Observation]` — returns observations without missing values.
   * `count_missing() -> int` — returns number of missing values.
   * `len(series)` and `for obs in series` — number of observations and iteration in chronological order.
+* **`ForecastResult`** — a frozen dataclass (rule 9): `sensor_id: str`, `model: str`, `timestamps: list[datetime]`,
+  `values: list[float]`, `lower: list[float] | None = None`, `upper: list[float] | None = None`,
+  `metrics: dict[str, float] | None = None`.
+  * At least one point; `timestamps` are timezone-aware and strictly increase; `values`, `lower` and `upper` are
+    lists of finite numbers (not `bool`) as long as `timestamps`. Numbers become `float`, and the lists are copied.
+  * `lower` and `upper` are given together or not at all; `lower` greater than `upper` at any point is an error.
+  * `metrics` maps names to numbers; NaN is allowed, because MAPE and R2 can be undefined. `None` means not evaluated.
+  * Any invalid field raises `HydroError`, also in `dataclasses.replace`.
+
+### Serialization
+* `SCHEMA_VERSION = 1`.
+* `to_dict() -> dict` of `Observation`, `Series` and `ForecastResult` returns plain values, ready for `json.dumps`.
+  Every dictionary carries `"schema_version": 1`; times are `datetime.isoformat()` strings.
+  * `Observation` — `timestamp`, `sensor_id`, `value`, `status`.
+  * `Series` — `sensor_id` and `observations`, the list of `Observation.to_dict()`.
+  * `ForecastResult` — its seven fields; `lower`, `upper` and `metrics` may be `None`.
+* `from_dict(data: dict)` (a class method of each of them) builds the object back with the checks of its constructor.
+  * Data that is not a `dict`, a `schema_version` other than the integer `1` (also a missing one, `"1"`, `1.0` or
+    `True`), a missing key or a time that is not an ISO 8601 string raise `HydroError`.
+  * An invalid value raises the error of the constructor: `SensorError` for an observation, `MissingDataError` for
+    times of a series that do not increase, `HydroError` for a forecast.
+  * `status` of an observation and `lower`, `upper` and `metrics` of a forecast may be missing; they become `None`.
 * **`Station(code: str, name: str, latitude: float | None = None, longitude: float | None = None)`** — composition of sensors.
   * `add_sensor(sensor: Sensor)`, `get_sensor(sensor_id: str) -> Sensor`, `sensors -> list[Sensor]`, `len(station)`.
   * Empty code or name, latitude outside ±90 or longitude outside ±180 raise `HydroError`;

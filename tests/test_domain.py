@@ -1,6 +1,11 @@
+import dataclasses
+import json
+import math
 import unittest
 from datetime import datetime, timezone, timedelta
 from aquamonitor.domain import (
+    SCHEMA_VERSION,
+    ForecastResult,
     Sensor,
     LevelGauge,
     RainGauge,
@@ -309,6 +314,179 @@ class TestBasin(unittest.TestCase):
             basin.get_station("S-9")
         with self.assertRaises(HydroError):
             Basin("")
+
+
+START = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+
+
+def make_forecast(**changes: object) -> ForecastResult:
+    """A valid three-point forecast with a band; keyword arguments replace its fields."""
+    fields: dict[str, object] = {
+        "sensor_id": "USGS-01646500-00065",
+        "model": "naive",
+        "timestamps": [START + timedelta(hours=i) for i in range(1, 4)],
+        "values": [1.0, 1.1, 1.2],
+        "lower": [0.9, 1.0, 1.05],
+        "upper": [1.1, 1.2, 1.35],
+        "metrics": {"RMSE": 0.05, "MAE": 0.04},
+    }
+    fields.update(changes)
+    return ForecastResult(**fields)  # type: ignore[arg-type]
+
+
+class TestForecastResult(unittest.TestCase):
+
+    def test_numbers_become_floats_and_lists_are_copied(self) -> None:
+        values = [1, 2, 3]
+        result = make_forecast(values=values, lower=None, upper=None, metrics=None)
+        values.append(4)
+
+        self.assertEqual(result.values, [1.0, 2.0, 3.0])
+        self.assertTrue(all(isinstance(value, float) for value in result.values))
+        self.assertIsNone(result.lower)
+        self.assertIsNone(result.metrics)
+
+    def test_is_frozen_and_replace_checks_again(self) -> None:
+        result = make_forecast()
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            setattr(result, "model", "ar")
+
+        self.assertEqual(dataclasses.replace(result, model="ar").model, "ar")
+        with self.assertRaises(HydroError):
+            dataclasses.replace(result, values=[1.0])
+
+    def test_equal_fields_make_equal_results(self) -> None:
+        self.assertEqual(make_forecast(), make_forecast())
+        self.assertNotEqual(make_forecast(), make_forecast(model="ar"))
+
+    def test_lists_of_different_length_raise_hydro_error(self) -> None:
+        cases = {"values": {"values": [1.0, 1.1]},
+                 "lower": {"lower": [0.9, 1.0]},
+                 "upper": {"upper": [1.1, 1.2, 1.3, 1.4]}}
+        for name, changes in cases.items():
+            with self.subTest(name), self.assertRaises(HydroError):
+                make_forecast(**changes)
+
+    def test_lower_above_upper_raises_hydro_error(self) -> None:
+        with self.assertRaisesRegex(HydroError, "point 1"):
+            make_forecast(lower=[0.9, 1.3, 1.05])
+
+    def test_one_bound_without_the_other_raises_hydro_error(self) -> None:
+        for changes in ({"lower": None}, {"upper": None}):
+            with self.subTest(changes), self.assertRaises(HydroError):
+                make_forecast(**changes)
+
+    def test_bad_data_raises_hydro_error(self) -> None:
+        naive = [datetime(2026, 12, 11, hour) for hour in (1, 2, 3)]
+        backwards = [START + timedelta(hours=i) for i in (3, 2, 1)]
+        cases = {
+            "empty sensor_id": {"sensor_id": ""},
+            "model not a string": {"model": None},
+            "no points": {"timestamps": [], "values": [], "lower": None, "upper": None},
+            "timestamps not a list": {"timestamps": tuple(make_forecast().timestamps)},
+            "naive time": {"timestamps": naive},
+            "times do not increase": {"timestamps": backwards},
+            "NaN value": {"values": [1.0, math.nan, 1.2]},
+            "infinite bound": {"upper": [1.1, math.inf, 1.35]},
+            "missing value": {"values": [1.0, None, 1.2]},
+            "bool value": {"values": [1.0, True, 1.2]},
+            "text value": {"values": [1.0, "1.1", 1.2]},
+            "metrics not a dict": {"metrics": [0.05]},
+            "metric not a number": {"metrics": {"RMSE": "small"}},
+        }
+        for name, changes in cases.items():
+            with self.subTest(name), self.assertRaises(HydroError):
+                make_forecast(**changes)
+
+    def test_metrics_may_be_nan(self) -> None:
+        result = make_forecast(metrics={"MAPE": math.nan, "R2": 0.9})
+
+        self.assertTrue(math.isnan(result.metrics["MAPE"]))
+
+
+class TestToDictFromDict(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.series = Series("L-01", [
+            Observation(START, "L-01", 1.0, "Approved"),
+            Observation(START + timedelta(minutes=15), "L-01", None),
+            Observation(START + timedelta(minutes=30), "L-01", 1.5, "Provisional"),
+        ])
+
+    def test_observation_round_trip(self) -> None:
+        for obs in self.series:
+            data = obs.to_dict()
+            copy = Observation.from_dict(data)
+            with self.subTest(data):
+                self.assertEqual(copy.to_dict(), data)
+                self.assertEqual(copy.timestamp, obs.timestamp)
+
+        self.assertEqual(
+            self.series.to_dict()["observations"][0],
+            {"schema_version": 1, "timestamp": "2026-12-11T12:00:00+00:00",
+             "sensor_id": "L-01", "value": 1.0, "status": "Approved"},
+        )
+
+    def test_series_round_trip(self) -> None:
+        copy = Series.from_dict(self.series.to_dict())
+
+        self.assertEqual(copy.sensor_id, "L-01")
+        self.assertEqual(copy.values(), [1.0, None, 1.5])
+        self.assertEqual(copy.timestamps(), self.series.timestamps())
+
+    def test_forecast_round_trip_through_json(self) -> None:
+        result = make_forecast()
+        text = json.dumps(result.to_dict())
+
+        self.assertEqual(ForecastResult.from_dict(json.loads(text)), result)
+
+    def test_forecast_without_band_and_metrics(self) -> None:
+        result = make_forecast(lower=None, upper=None, metrics=None)
+        data = result.to_dict()
+        for key in ("lower", "upper", "metrics"):
+            del data[key]
+
+        self.assertEqual(ForecastResult.from_dict(data), result)
+
+    def test_every_dict_carries_the_schema_version(self) -> None:
+        self.assertEqual(SCHEMA_VERSION, 1)
+        for data in (Observation(START, "L-01", 1.0).to_dict(), self.series.to_dict(),
+                     make_forecast().to_dict()):
+            with self.subTest(data):
+                self.assertEqual(data["schema_version"], 1)
+
+    def test_unknown_schema_version_raises_hydro_error(self) -> None:
+        samples = {Observation: Observation(START, "L-01", 1.0).to_dict(),
+                   Series: self.series.to_dict(),
+                   ForecastResult: make_forecast().to_dict()}
+        for cls, data in samples.items():
+            for version in (2, 0, "1", 1.0, True, None):
+                with self.subTest(cls=cls.__name__, version=version), \
+                        self.assertRaisesRegex(HydroError, "schema_version"):
+                    cls.from_dict({**data, "schema_version": version})
+            without = {key: value for key, value in data.items() if key != "schema_version"}
+            with self.subTest(cls=cls.__name__, version="missing"), \
+                    self.assertRaises(HydroError):
+                cls.from_dict(without)
+
+    def test_broken_dict_raises_hydro_error(self) -> None:
+        obs = Observation(START, "L-01", 1.0).to_dict()
+        forecast = make_forecast().to_dict()
+        cases = {
+            "not a dict": (Observation, [obs]),
+            "no timestamp": (Observation, {k: v for k, v in obs.items() if k != "timestamp"}),
+            "time not ISO": (Observation, {**obs, "timestamp": "11.12.2026 12:00"}),
+            "time not a string": (Observation, {**obs, "timestamp": 1765454400}),
+            "naive time": (Observation, {**obs, "timestamp": "2026-12-11T12:00:00"}),
+            "observations not a list": (Series, {**self.series.to_dict(), "observations": {}}),
+            "observation of another sensor": (Series, {**self.series.to_dict(), "sensor_id": "X"}),
+            "no values": (ForecastResult, {k: v for k, v in forecast.items() if k != "values"}),
+            "timestamps not a list": (ForecastResult, {**forecast, "timestamps": "2026-12-11"}),
+            "lower above upper": (ForecastResult, {**forecast, "lower": [2.0, 2.0, 2.0]}),
+        }
+        for name, (cls, data) in cases.items():
+            with self.subTest(name), self.assertRaises(HydroError):
+                cls.from_dict(data)  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":

@@ -1,5 +1,8 @@
+import math
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 
 class HydroError(Exception):
@@ -223,6 +226,52 @@ class TemperatureSensor(Sensor):
         super().__init__(sensor_id, name, unit, calibration_offset)
 
 
+# Version of the dictionaries made by to_dict; from_dict refuses any other.
+SCHEMA_VERSION = 1
+
+
+def _check_schema(data: object, kind: str) -> dict[str, Any]:
+    """Returns data if it is a dictionary of the current schema version.
+
+    Raises:
+        HydroError: If data is not a dict or its schema_version is not SCHEMA_VERSION.
+    """
+    if not isinstance(data, dict):
+        raise HydroError(f"{kind} data must be a dict, got {type(data).__name__}.")
+    version = data.get("schema_version")
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise HydroError(
+            f"Unsupported {kind} schema_version {version!r}, expected {SCHEMA_VERSION}."
+        )
+    return data
+
+
+def _field(data: dict[str, Any], key: str, kind: str) -> Any:
+    """Returns data[key].
+
+    Raises:
+        HydroError: If the key is missing.
+    """
+    try:
+        return data[key]
+    except KeyError:
+        raise HydroError(f"{kind} data has no {key!r}.") from None
+
+
+def _parse_time(text: object, kind: str) -> datetime:
+    """Reads a time written by datetime.isoformat().
+
+    Raises:
+        HydroError: If text is not an ISO 8601 string.
+    """
+    if not isinstance(text, str):
+        raise HydroError(f"{kind} time must be an ISO 8601 string, got {text!r}.")
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise HydroError(f"{kind} time {text!r} is not in ISO 8601 format.") from None
+
+
 class Observation:
     """A single measurement entity at a hydrological station.
 
@@ -269,6 +318,34 @@ class Observation:
     def is_missing(self) -> bool:
         """Returns True if the observation value is missing."""
         return self.value is None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Returns the observation as a dictionary of plain values, ready for JSON."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "timestamp": self.timestamp.isoformat(),
+            "sensor_id": self.sensor_id,
+            "value": self.value,
+            "status": self.status,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Observation":
+        """Creates an observation from a dictionary made by to_dict.
+
+        Raises:
+            HydroError: If data is not such a dictionary, its schema_version is
+                unknown or a key other than "status" is missing.
+            SensorError: If a value is invalid, e.g. a time without a time zone.
+        """
+        kind = "Observation"
+        data = _check_schema(data, kind)
+        return cls(
+            _parse_time(_field(data, "timestamp", kind), kind),
+            _field(data, "sensor_id", kind),
+            _field(data, "value", kind),
+            data.get("status"),
+        )
 
     def __repr__(self) -> str:
         status = f", status={self.status!r}" if self.status is not None else ""
@@ -353,6 +430,193 @@ class Series:
     def __iter__(self) -> Iterator[Observation]:
         """Iterates over the observations in chronological order."""
         return iter(self._observations)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Returns the series as a dictionary; each observation is Observation.to_dict()."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "sensor_id": self.sensor_id,
+            "observations": [obs.to_dict() for obs in self._observations],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Series":
+        """Creates a series from a dictionary made by to_dict.
+
+        Raises:
+            HydroError: If data is not such a dictionary, its schema_version is
+                unknown, a key is missing or "observations" is not a list.
+            SensorError: If an observation is invalid or belongs to another sensor.
+            MissingDataError: If the times do not strictly increase.
+        """
+        kind = "Series"
+        data = _check_schema(data, kind)
+        items = _field(data, "observations", kind)
+        if not isinstance(items, list):
+            raise HydroError("Series observations must be a list.")
+        return cls(
+            _field(data, "sensor_id", kind),
+            [Observation.from_dict(item) for item in items],
+        )
+
+
+def _forecast_numbers(items: object, name: str) -> list[float]:
+    """Returns a copy of a list of finite numbers as floats.
+
+    Raises:
+        HydroError: If items is not a list or holds anything but finite numbers.
+    """
+    if not isinstance(items, list):
+        raise HydroError(f"ForecastResult {name} must be a list.")
+    for item in items:
+        if not _is_number(item) or not math.isfinite(item):
+            raise HydroError(f"ForecastResult {name} must hold finite numbers, got {item!r}.")
+    return [float(item) for item in items]
+
+
+def _forecast_times(items: object) -> list[datetime]:
+    """Returns a copy of a non-empty list of increasing timezone-aware times.
+
+    Raises:
+        HydroError: If items is not such a list.
+    """
+    if not isinstance(items, list) or not items:
+        raise HydroError("ForecastResult timestamps must be a non-empty list.")
+    for moment in items:
+        if not isinstance(moment, datetime) or moment.tzinfo is None:
+            raise HydroError(
+                f"ForecastResult timestamps must be timezone-aware datetimes, got {moment!r}."
+            )
+    for previous, moment in zip(items, items[1:]):
+        if moment <= previous:
+            raise HydroError("ForecastResult timestamps must strictly increase.")
+    return list(items)
+
+
+def _forecast_metrics(metrics: object) -> dict[str, float] | None:
+    """Returns a copy of the metrics with float values; NaN is allowed.
+
+    Raises:
+        HydroError: If metrics is not None or a dict of names to numbers.
+    """
+    if metrics is None:
+        return None
+    if not isinstance(metrics, dict):
+        raise HydroError("ForecastResult metrics must be a dict or None.")
+    for name, value in metrics.items():
+        if not isinstance(name, str) or not name or not _is_number(value):
+            raise HydroError(
+                f"ForecastResult metrics must map names to numbers, got {name!r}: {value!r}."
+            )
+    return {name: float(value) for name, value in metrics.items()}
+
+
+@dataclass(frozen=True)
+class ForecastResult:
+    """A forecast for one sensor: times, values and an optional confidence band.
+
+    The lists are copied, so changing the lists passed in does not change the result.
+
+    Args:
+        sensor_id: Sensor of the series that was forecast.
+        model: Name of the forecast model, e.g. "naive".
+        timestamps: Timezone-aware times of the forecast points, strictly increasing.
+        values: Forecast value at each time.
+        lower: Lower bound of the confidence band at each time, or None.
+        upper: Upper bound of the confidence band at each time, or None.
+        metrics: Quality of the model on held-out data, e.g. {"RMSE": 0.02};
+            NaN is allowed (MAPE and R2 can be undefined); None if not evaluated.
+
+    Raises:
+        HydroError: If sensor_id or model is empty, the forecast has no points,
+            the lists differ in length, a time is naive or the times do not
+            increase, a value or bound is not a finite number, only one bound is
+            given, lower is greater than upper at any point, or the metrics are
+            not names mapped to numbers.
+    """
+
+    sensor_id: str
+    model: str
+    timestamps: list[datetime]
+    values: list[float]
+    lower: list[float] | None = None
+    upper: list[float] | None = None
+    metrics: dict[str, float] | None = None
+
+    def __post_init__(self) -> None:
+        for name in ("sensor_id", "model"):
+            text = getattr(self, name)
+            if not isinstance(text, str) or not text.strip():
+                raise HydroError(f"ForecastResult {name} must be a non-empty string.")
+
+        timestamps = _forecast_times(self.timestamps)
+        values = _forecast_numbers(self.values, "values")
+        if len(values) != len(timestamps):
+            raise HydroError(
+                f"ForecastResult has {len(timestamps)} timestamps but {len(values)} values."
+            )
+
+        if (self.lower is None) != (self.upper is None):
+            raise HydroError("ForecastResult lower and upper must be given together.")
+        lower = upper = None
+        if self.lower is not None:
+            lower = _forecast_numbers(self.lower, "lower")
+            upper = _forecast_numbers(self.upper, "upper")
+            if not len(lower) == len(upper) == len(values):
+                raise HydroError(
+                    f"ForecastResult has {len(values)} values but {len(lower)} lower "
+                    f"and {len(upper)} upper bounds."
+                )
+            for i, (low, high) in enumerate(zip(lower, upper)):
+                if low > high:
+                    raise HydroError(
+                        f"ForecastResult lower is greater than upper at point {i}: "
+                        f"{low} > {high}."
+                    )
+
+        object.__setattr__(self, "timestamps", timestamps)
+        object.__setattr__(self, "values", values)
+        object.__setattr__(self, "lower", lower)
+        object.__setattr__(self, "upper", upper)
+        object.__setattr__(self, "metrics", _forecast_metrics(self.metrics))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Returns the forecast as a dictionary of plain values, ready for JSON."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "sensor_id": self.sensor_id,
+            "model": self.model,
+            "timestamps": [moment.isoformat() for moment in self.timestamps],
+            "values": list(self.values),
+            "lower": None if self.lower is None else list(self.lower),
+            "upper": None if self.upper is None else list(self.upper),
+            "metrics": None if self.metrics is None else dict(self.metrics),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "ForecastResult":
+        """Creates a forecast from a dictionary made by to_dict.
+
+        "lower", "upper" and "metrics" may be missing; they are then None.
+
+        Raises:
+            HydroError: If data is not such a dictionary, its schema_version is
+                unknown, a required key is missing or a value is invalid.
+        """
+        kind = "ForecastResult"
+        data = _check_schema(data, kind)
+        stamps = _field(data, "timestamps", kind)
+        if not isinstance(stamps, list):
+            raise HydroError("ForecastResult timestamps must be a list.")
+        return cls(
+            sensor_id=_field(data, "sensor_id", kind),
+            model=_field(data, "model", kind),
+            timestamps=[_parse_time(text, kind) for text in stamps],
+            values=_field(data, "values", kind),
+            lower=data.get("lower"),
+            upper=data.get("upper"),
+            metrics=data.get("metrics"),
+        )
 
 
 def _check_coordinate(value: float | None, limit: float, name: str) -> float | None:
