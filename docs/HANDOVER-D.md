@@ -98,3 +98,34 @@
 python run_tests.py
 aquamonitor forecast --input tests/data/usgs_sample.json --horizon 2 --plot forecast.png
 ```
+
+---
+
+## Тиждень 4
+**Date:** 2026-12-11
+**Author:** Борута Ростислав
+
+## 1. Зроблено
+* Інтегровано аналітичні звіти та графіки (`generate_console_report`, `build_level_histogram`, `build_time_series_plot`, `format_metrics_table`) у новий шар `services.py` та оновлений `cli.py` для наскрізного сценарію Демонстрації 1.
+* Підготовлено сценарій `build_report(series, period)` у `services.py`, через який консольний звіт викликатимуть CLI, вікно tkinter і Jupyter-звіт у спринті 2.
+
+## 2. Не зроблено
+* Конвеєр Pandas (`resample`, `rolling`, `merge` рівня й опадів, лагова кореляція), зведені таблиці (`groupby`, `pivot_table`), `boxplot`, `heatmap` та `report.ipynb` — це завдання другого спринту (тижні 5–8).
+
+## 3. Ухвалені рішення
+* Агрегація та побудова графіків лишилися ізольованими в `analytics.py` без прямого виклику з `services.py` для графіків: `services.py` формує текстовий звіт і `ForecastResult`, а `Figure` і далі будується в `analytics.py` та зберігається на рівні `cli.py` / `ui.py`.
+
+## 4. Проблеми
+* У `AppConfig` параметр `group_by` поки перевіряється лише як непорожній рядок (перевірка на `"day"`/`"week"`/`"month"` відкладається до переносу `Period` у `domain.py`, оскільки `infra.py` не імпортує `analytics.py`).
+
+## 5. Далі
+* У спринті 2: конвеєр обробки часових рядів на Pandas, об'єднання з опадами NOAA, сезонні профілі, boxplot/heatmap та підсумковий Jupyter-звіт `notebooks/report.ipynb`.
+
+## 6. Обережно
+* `build_time_series_plot` і `build_level_histogram` кидають `ValueError`, якщо в серії немає жодного відомого значення (`None` у всіх точках).
+
+## 7. Як запустити
+```powershell
+python run_tests.py
+aquamonitor report --input tests/data/usgs_sample.json --group-by day --plot levels.png
+```

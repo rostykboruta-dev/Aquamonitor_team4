@@ -106,3 +106,39 @@
 python run_tests.py
 aquamonitor report --input tests/data/usgs_sample.json --plot levels.png
 ```
+
+---
+
+## Тиждень 4
+**Date:** 2026-12-11
+**Author:** Борута Ростислав
+
+## 1. Зроблено
+* Винесено `AppConfig` (frozen dataclass зі значеннями за замовчуванням і валідацією) та `load_config` у `src/aquamonitor/infra.py`; `cli.py` тепер бере налаштування й значення за замовчуванням у довідці з `AppConfig` (PR #24).
+* Створено шар `src/aquamonitor/services.py` зі сценаріями `load_series`, `fetch_to_file`, `run_forecast` (повертає `ForecastResult` із `domain.py`) і `build_report`, перенесено на них декоратори `@log_call` і `@timed` (PR #26).
+* Переведено вибір підкоманд у `cli.py` на `set_defaults(handler=...)` замість ланцюжка `if`/`elif`, додано тести в `tests/test_infra.py` та `tests/test_services.py`, оновлено `README.md` описом архітектури.
+* Налаштовано захист гілки `main` на GitHub (злиття лише через PR з 1 схваленням і зеленим CI).
+
+## 2. Рефакторинг
+* `cli.py` розвантажено від бізнес-логіки та прямих імпортів `core` і `dataio`: усі сценарії перенесено в `services.py`, а `cli.py` відповідає лише за `argparse` і вивід у консоль. Це усуває порушення шарів архітектури для `tests/test_architecture.py` та дозволяє перевикористати сценарії в `ui.py` у спринті 2.
+
+## 3. Не зроблено
+* Декоратори `@retry(n)` і `@cached` в `infra.py`.
+* Зчитування `level_range` із конфігурації та передача в `LevelGauge`.
+* Перевірка `group_by` в `AppConfig` на допустимі значення `"day"`/`"week"`/`"month"` (поки перевіряється як непорожній рядок, бо `infra.py` не може імпортувати `Period` з `analytics.py`).
+
+## 4. Проблеми
+* Локальний хелпер читання `.json`/`.log` тимчасово описаний у `services.py` (`_read_observations`), доки не злитий PR ролі B із `dataio.read_observations`. Після його злиття хелпер треба замінити на імпорт із `dataio`.
+
+## 5. Далі
+* Після злиття `dataio.read_observations` замінити тимчасовий `_read_observations` у `services.py` на імпорт.
+* У спринті 2: графічний інтерфейс `ui.py` на `tkinter` із вибором поста, діапазону дат, повзунком горизонту, вбудованим графіком `FigureCanvasTkAgg` та індикатором рівня тривоги.
+
+## 6. Обережно
+* У тестах `cli.py` і `services.py` потрібно вимикати або підміняти логування (`patch("aquamonitor.cli.setup_logging")` або `logging.disable(logging.CRITICAL)`), інакше під час прогону тестів у корені створюється `aquamonitor.log` або з'являються трейсбеки від `@log_call`.
+
+## 7. Як запустити
+```powershell
+python run_tests.py
+aquamonitor forecast --input tests/data/usgs_sample.json --horizon 1 --plot forecast.png
+```
