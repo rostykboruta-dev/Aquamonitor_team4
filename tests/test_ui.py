@@ -8,9 +8,19 @@ from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from matplotlib.figure import Figure
+
 from aquamonitor import services
 from aquamonitor.dataio import ParseError
-from aquamonitor.ui import MainPresenter, describe_forecast, parse_inputs, thread_runner
+from aquamonitor.domain import AlertLevel, Threshold
+from aquamonitor.ui import (
+    Indicator,
+    MainPresenter,
+    alert_indicators,
+    describe_forecast,
+    parse_inputs,
+    thread_runner,
+)
 from tests.helpers import make_series
 
 TODAY = date(2026, 12, 11)
@@ -26,6 +36,8 @@ class FakeView:
         self.statuses: list[str] = []
         self.results: list[str] = []
         self.errors: list[str] = []
+        self.charts: list[Figure] = []
+        self.alerts: list[list[Indicator]] = []
 
     def get_inputs(self) -> tuple[str, str, str, float]:
         return self.inputs
@@ -41,6 +53,12 @@ class FakeView:
 
     def show_error(self, text: str) -> None:
         self.errors.append(text)
+
+    def show_chart(self, figure: Figure) -> None:
+        self.charts.append(figure)
+
+    def show_alerts(self, indicators: list[Indicator]) -> None:
+        self.alerts.append(indicators)
 
 
 class FakeApi:
@@ -99,8 +117,9 @@ class TestMainPresenter(unittest.TestCase):
         self.date.today.return_value = TODAY
         self.addCleanup(patcher.stop)
 
-    def presenter(self, view: FakeView, api: FakeApi) -> MainPresenter:
-        return MainPresenter(view, api=api, data_dir=self.tmp.name)
+    def presenter(self, view: FakeView, api: FakeApi,
+                  threshold: Threshold | None = None) -> MainPresenter:
+        return MainPresenter(view, api=api, data_dir=self.tmp.name, threshold=threshold)
 
     def test_load_downloads_the_period_and_keeps_the_series(self) -> None:
         view, api = FakeView(), FakeApi()
@@ -155,6 +174,40 @@ class TestMainPresenter(unittest.TestCase):
         self.assertIn("RMSE", view.results[-1])
         self.assertIn("12 h", view.statuses[-1])
 
+    def test_load_shows_the_observed_chart_and_alarm_panel(self) -> None:
+        view = FakeView()
+
+        self.presenter(view, FakeApi(), Threshold(4.0, 6.0, 8.0)).on_load()
+
+        lines = view.charts[-1].axes[0].get_lines()
+        self.assertEqual([line.get_label() for line in lines], ["Observed"])
+        now, forecast, period = view.alerts[-1]
+        self.assertEqual(now.level, AlertLevel.WATCH)  # the last value is 1.0 + 0.01 * 399 = 4.99
+        self.assertIsNone(forecast.level)
+        self.assertEqual(period.level, AlertLevel.WATCH)
+
+    def test_forecast_adds_the_forecast_line_and_its_alarm_level(self) -> None:
+        view = FakeView()
+        presenter = self.presenter(view, FakeApi(), Threshold(4.0, 6.0, 8.0))
+        presenter.on_load()
+
+        presenter.on_forecast()
+
+        lines = view.charts[-1].axes[0].get_lines()
+        self.assertEqual([line.get_label() for line in lines], ["Observed", "Forecast"])
+        self.assertEqual(view.alerts[-1][1].level, AlertLevel.WATCH)
+        self.assertIn("Forecast peak", view.alerts[-1][1].text)
+
+    def test_series_without_values_shows_an_error_instead_of_a_chart(self) -> None:
+        view, api = FakeView(), FakeApi()
+        api.series = make_series([(0, None), (5, None)])
+
+        self.presenter(view, api).on_load()
+
+        self.assertEqual(view.charts, [])
+        self.assertEqual(len(view.errors), 1)
+        self.assertEqual(view.alerts[-1][0].text, "Now: no data")
+
 
 class FakeRoot:
     """Stands in for tk.Tk: keeps the after() callbacks so the test can run them."""
@@ -192,6 +245,52 @@ class TestThreadRunner(unittest.TestCase):
         self.assertIn(("done", 42, main), seen)
         errors = [value for kind, value, name in seen if kind == "error" and name == main]
         self.assertIsInstance(errors[0], ZeroDivisionError)
+
+
+class TestAlertIndicators(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.threshold = Threshold(watch=1.0, warning=2.0, danger=3.0)
+
+    def test_each_level_gets_its_own_indicator(self) -> None:
+        cases = [(0.5, AlertLevel.NORMAL), (1.0, AlertLevel.WATCH),
+                 (2.5, AlertLevel.WARNING), (3.0, AlertLevel.DANGER)]
+        for value, level in cases:
+            with self.subTest(value):
+                now = alert_indicators(make_series([(0, value)]), self.threshold)[0]
+                self.assertEqual(now.level, level)
+                self.assertIn(level.name, now.text)
+
+    def test_now_is_the_last_known_value(self) -> None:
+        series = make_series([(0, 0.5), (5, 2.5), (10, None)])
+
+        now, _, period = alert_indicators(series, self.threshold)
+
+        self.assertEqual(now.level, AlertLevel.WARNING)
+        self.assertIn("2.50 m", now.text)
+        self.assertEqual(period.level, AlertLevel.WARNING)
+        self.assertIn("1 episode", period.text)
+
+    def test_forecast_peak_sets_the_forecast_level(self) -> None:
+        series = make_series([(5 * i, 0.5 + 0.1 * i) for i in range(30)])
+        result = services.run_forecast(series, 1)
+
+        _, peak, _ = alert_indicators(series, self.threshold, result)
+
+        self.assertEqual(peak.level, self.threshold.level_of(max(result.values)))
+
+    def test_calm_series_has_no_alarms(self) -> None:
+        period = alert_indicators(make_series([(0, 0.2), (5, 0.3)]), self.threshold)[2]
+
+        self.assertEqual(period.level, AlertLevel.NORMAL)
+        self.assertEqual(period.text, "Period: no alarms")
+
+    def test_without_thresholds_the_levels_are_unknown(self) -> None:
+        indicators = alert_indicators(make_series([(0, 5.0)]), None)
+
+        self.assertEqual([indicator.level for indicator in indicators], [None, None, None])
+        self.assertIn("5.00 m", indicators[0].text)
+        self.assertIn("not set", indicators[2].text)
 
 
 class TestDescribeForecast(unittest.TestCase):
