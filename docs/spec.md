@@ -99,10 +99,12 @@ When the code is merged, its owner moves the description into the section of tha
     with `fetch_usgs_json`, saves the JSON text to `out_path` and returns the number of
     records.
   * `run_forecast(series: Series, horizon_hours: float, model: str = "naive") -> ForecastResult`
-    — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
-    with `get_forecaster(model)`. `metrics` holds `evaluate_forecast` on the held-out last
-    points, or `None` when the series is not longer than the horizon. `horizon_hours <= 0`
-    raises `ValueError`.
+  — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
+  with `get_forecaster(model)`. It computes `metrics` on the last `steps` points held out
+  from the model fit. The same predictions give the residuals (observed minus predicted)
+  used to set `lower` and `upper`. Both bounds are `None` with fewer than two residuals.
+  If the series is no longer than the horizon, `metrics` is also `None`.
+  `horizon_hours <= 0` raises `ValueError`.
   * `build_report(series: Series, period: Period = "day") -> str` — returns
     `generate_console_report`.
   * `check_alerts(series, thresholds)` is added in sprint 2, after `Threshold` appears in
@@ -318,6 +320,14 @@ Added in week 6 (role C):
   the lag columns equal to the intercept) or there are fewer rows than coefficients, `numpy.linalg.lstsq` gives the
   solution with the smallest coefficients. NumPy stays inside `core.py`: the models return plain `float`s, and a
   forecast with NaN or infinity raises `ValueError`.
+
+
+Added in week 7 (role C):
+* `residual_confidence_band(predicted, residuals)` returns `(lower, upper)` as lists of floats,
+  or `None` when fewer than two residuals are available. It uses the NumPy 95th percentile of
+  the absolute residuals as the half-width at every forecast step.
+* An empty forecast or non-finite input or bounds raise `ValueError`. Non-numeric input
+  raises `TypeError`.
 
 
 Added in week 5 (role C):
