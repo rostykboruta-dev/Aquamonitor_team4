@@ -7,6 +7,7 @@ import statistics
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -267,6 +268,51 @@ def read_observations(path: str | os.PathLike[str]) -> list[Observation]:
         raise ParseError(f"no observations found in {file_path}")
 
     return sorted(observations, key=lambda obs: (obs.sensor_id, obs.timestamp))
+
+
+def stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]:
+    """Reads a station log line by line and yields one observation per line.
+
+    The file is never loaded whole, so a log of any size takes the memory of
+    one line. Every line is parsed with parse_log_line; empty lines and `#`
+    comments are skipped, as in read_observations. Unlike read_observations,
+    the observations come in file order, unsorted. The file is UTF-8 (a byte
+    order mark is allowed) and is closed when the generator is exhausted,
+    closed or garbage-collected.
+
+    Being a generator, it does nothing until the first observation is asked
+    for, so the errors below are raised by next(), not by the call itself.
+
+    Args:
+        path: Path to the log file.
+
+    Yields:
+        Observation: The observation of the next line, in file order.
+
+    Raises:
+        ParseError: If the file cannot be opened or read, or a line is not in
+            the log format; the message is "<file>:<line number>: ..." as in
+            read_observations.
+    """
+    file_path = Path(path)
+    try:
+        file = file_path.open("r", encoding="utf-8-sig")
+    except OSError as exc:
+        raise ParseError(f"cannot open log {file_path}: {exc}") from exc
+    with file:
+        line_no = 0
+        try:
+            for line_no, line in enumerate(file, start=1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                try:
+                    observation = parse_log_line(line)
+                except ParseError as exc:
+                    raise ParseError(f"{file_path}:{line_no}: {exc}") from exc
+                yield observation
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ParseError(f"cannot read log {file_path} after line {line_no}: {exc}") from exc
 
 
 def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
