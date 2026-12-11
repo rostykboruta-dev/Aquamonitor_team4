@@ -37,6 +37,22 @@ from aquamonitor.domain import MissingDataError, Series
 from tests.helpers import SAMPLE, START, make_series, make_timestamps
 
 
+class TestRollingBenchmark(unittest.TestCase):
+    def test_returns_one_row_per_size_and_statistic(self) -> None:
+        rows = core.benchmark_rolling((5, 12), window=3, repeats=2, seed=7)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({row['statistic'] for row in rows}, {'average', 'median', 'std'})
+        self.assertEqual({row['size'] for row in rows}, {5, 12})
+        for row in rows:
+            self.assertGreaterEqual(row['python_seconds'], 0)
+            self.assertGreaterEqual(row['numpy_seconds'], 0)
+
+    def test_invalid_parameters(self) -> None:
+        for kwargs in ({'sizes': ()}, {'sizes': (0,)}, {'window': 0}, {'repeats': True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                core.benchmark_rolling(**kwargs)
+
+
 class TestRollingStats(unittest.TestCase):
     """Tests for rolling statistics with hand-calculated values."""
 

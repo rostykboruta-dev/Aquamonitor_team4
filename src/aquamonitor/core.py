@@ -1,4 +1,6 @@
 import math
+import random
+import time
 from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
@@ -252,6 +254,47 @@ def moving_median_pure(values: list[float], window: int) -> list[float]:
 def moving_std_pure(values: list[float], window: int) -> list[float]:
     """Moving sample standard deviation in pure Python; the reference for moving_std."""
     return _rolling(values, window, _sample_std)
+
+
+def benchmark_rolling(
+    sizes: tuple[int, ...] = (1_000, 10_000, 100_000, 1_000_000),
+    window: int = 10,
+    repeats: int = 1,
+    seed: int = 0,
+) -> list[dict[str, str | int | float]]:
+    """Measure Python and NumPy rolling statistics on reproducible inputs.
+
+    Return one row per size and statistic, with the best duration in seconds
+    over `repeats` runs and the Python/NumPy speedup. Input generation is not
+    timed. Durations vary by machine. Invalid sizes, window or repeats raise
+    ValueError.
+    """
+    for name, value in (("window", window), ("repeats", repeats)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    if not sizes or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in sizes):
+        raise ValueError("sizes must contain positive integers.")
+    rng = random.Random(seed)
+    rows: list[dict[str, str | int | float]] = []
+    functions = (("average", moving_average_pure, moving_average),
+                 ("median", moving_median_pure, moving_median),
+                 ("std", moving_std_pure, moving_std))
+    for size in sizes:
+        values = [rng.random() for _ in range(size)]
+        for name, pure, numpy_version in functions:
+            durations = []
+            for function in (pure, numpy_version):
+                samples = []
+                for _ in range(repeats):
+                    start = time.perf_counter()
+                    function(values, window)
+                    samples.append(time.perf_counter() - start)
+                durations.append(min(samples))
+            python_seconds, numpy_seconds = durations
+            rows.append({"size": size, "window": window, "statistic": name,
+                         "python_seconds": python_seconds, "numpy_seconds": numpy_seconds,
+                         "speedup": python_seconds / numpy_seconds if numpy_seconds else 0.0})
+    return rows
 
 
 # --- Gap filling ---
