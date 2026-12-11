@@ -99,12 +99,6 @@ When the code is merged, its owner moves the description into the section of tha
     `parse_usgs_json` does (log values are gauge height; a site that already has an agency
     prefix keeps it).
   * `clean_observations` makes the UTC copy of an observation with `dataclasses.replace`.
-* **`core.py` (role C)** — `FORECASTERS: dict[str, Callable[[list[float], int], list[float]]]`,
-  for now `{"naive": naive_forecast}`; `get_forecaster(name: str)` returns the model, and an
-  unknown name raises `ValueError`.
-  * Functions that take `values` (rolling statistics, forecasts, metrics) raise `ValueError`
-    for NaN or infinity.
-  * Functions that need time take a `Series`; pure computations take `list[float]`.
 * **`infra.py` (role E)** — `load_config(config_path: str) -> AppConfig` moves here from
   `cli.py`. `AppConfig` is a frozen dataclass with the default of every setting:
   `period: str = "P7D"`, `group_by: str = "day"`, `horizon: float = 12.0` (hours).
@@ -241,6 +235,8 @@ Added in week 4 (role C):
   and `walk_forward` raise `ValueError` for them, also when a model returns them.
 * `hours_to_steps` raises `ValueError` for NaN, infinity or too many hours (before, `--horizon inf` crashed the CLI
   with `OverflowError`).
+* Convention of the module: functions that need time (gap filling, `hours_to_steps`, `forecast_timestamps`) take a
+  `Series` or its timestamps; pure computations (rolling statistics, forecasts, metrics) take `list[float]`.
 
 
 ---
