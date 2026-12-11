@@ -151,3 +151,41 @@ python -m unittest tests.test_domain tests.test_dataio -v
 ```
 
 ---
+
+## Тиждень 5
+**Date:** 2026-12-11  
+**Author:** Борута Ростислав
+
+## 1. Зроблено
+* Закрито перший пункт спринту 2 — магічні методи для `Observation` і `Series` у `src/aquamonitor/domain.py`:
+  * `Observation.__lt__` — порівняння спостережень за часом (`(self.timestamp, self.sensor_id) < (other.timestamp, other.sensor_id)`), завдяки чому `sorted(...)` впорядковує вимірювання хронологічно.
+  * `Series.__getitem__` — доступ за цілим індексом (`series[i]`, включно з від'ємними) повертає `Observation`, а за зрізом (`series[a:b]`) повертає новий об'єкт `Series` із тим самим `sensor_id` (зріз із від'ємним кроком, що порушує хронологію, піднімає `MissingDataError`).
+  * `Series.__eq__` — порівняння двох серій за `sensor_id` та списком спостережень.
+  * `Series.__repr__` — коротке представлення вигляду `Series(sensor_id='L-01', count=3)`.
+* Додано 3 нові юніт-тести у `tests/test_domain.py` (сортування та порівняння `Observation`, `repr` і рівність `Series`, індексація та зрізи, включно з перевіркою `IndexError`, `MissingDataError` та `TypeError` на невалідних індексах).
+* Оновлено опис `Observation` та `Series` у розділі 1 `docs/spec.md`.
+
+## 2. Не зроблено
+* Порогова модель тривоги (`AlertLevel`, `Threshold`, `AlertEvent`, метод `evaluate(series)` та підняття `ThresholdError`) — наступний пункт спринту 2 на тиждень 6.
+
+## 3. Ухвалені рішення
+* У `Observation.__lt__` при однакових часових мітках порівнюється `sensor_id`, щоб сортування списку спостережень із різних сенсорів за один момент часу було детермінованим. Для іншого типу повертається `NotImplemented` (щоб Python коректно викликав `TypeError` або метод другого операнда).
+* `Series.__getitem__` для зрізу створює новий екземпляр `Series(self.sensor_id, self._observations[index])`, тож усі інваріанти класу (зокрема монотонність часу при зрізах із кроком `< 0`) перевіряються автоматично.
+* `bool` явно відкидається у `Series.__getitem__` (`TypeError`), оскільки в Python `isinstance(True, int)` є істинним.
+* `Series` лишається нехешованим (`__hash__ = None` через визначення `__eq__`), оскільки це змінна колекція.
+
+## 4. Проблеми
+* Відсутні — усі наявні та нові тести проходять без зауважень.
+
+## 5. Далі
+* Наступному власнику ролі A (тиждень 6): реалізувати порогову модель (`AlertLevel`, `Threshold`, `AlertEvent`, `Threshold.evaluate(series)`) у `domain.py` з використанням `ThresholdError` та додати її в `docs/spec.md`, після чого роль E зможе підключити `services.check_alerts`.
+
+## 6. Обережно
+* `Series` не можна використовувати в `set` чи як ключ `dict`, бо клас має власний `__eq__` і є змінним.
+* Зріз `series[::-1]` на серії з двома і більше точками викликає `MissingDataError`, бо час у новому `Series` має строго зростати.
+
+## 7. Як запустити
+```powershell
+$env:PYTHONPATH="src"
+python -m unittest tests.test_domain -v
+```

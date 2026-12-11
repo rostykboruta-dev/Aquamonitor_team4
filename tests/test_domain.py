@@ -168,6 +168,19 @@ class TestObservationIsFrozen(unittest.TestCase):
             "value=1.5, status='Approved')",
         )
 
+    def test_ordering_by_timestamp_and_sensor_id(self) -> None:
+        earlier = Observation(self.now, "L-02", 1.0)
+        later = Observation(self.now + timedelta(minutes=5), "L-01", 2.0)
+        same_time_first_sensor = Observation(self.now, "L-01", 3.0)
+
+        self.assertLess(earlier, later)
+        self.assertFalse(later < earlier)
+        self.assertFalse(earlier < Observation(self.now, "L-02", 9.9))
+        self.assertLess(same_time_first_sensor, earlier)
+        self.assertEqual(sorted([later, earlier, same_time_first_sensor]),
+                         [same_time_first_sensor, earlier, later])
+        with self.assertRaises(TypeError):
+            _ = earlier < "2026-12-11"  # type: ignore[operator]
 
 class TestSeries(unittest.TestCase):
 
@@ -309,6 +322,40 @@ class TestSeriesIterationAndDuplicates(unittest.TestCase):
         with self.assertRaises(MissingDataError):
             series.add_observation(Observation(self.data[-1].timestamp, "L-01", 9.0))
 
+    def test_repr_and_equality(self) -> None:
+        series = Series("L-01", self.data)
+        same = Series("L-01", list(self.data))
+        different_sensor = Series("L-02", [
+            Observation(obs.timestamp, "L-02", obs.value) for obs in self.data
+        ])
+        shorter = Series("L-01", self.data[:2])
+
+        self.assertEqual(repr(series), "Series(sensor_id='L-01', count=3)")
+        self.assertEqual(repr(Series("L-01")), "Series(sensor_id='L-01', count=0)")
+        self.assertEqual(series, same)
+        self.assertNotEqual(series, different_sensor)
+        self.assertNotEqual(series, shorter)
+        self.assertNotEqual(series, self.data)
+
+    def test_indexing_and_slicing(self) -> None:
+        series = Series("L-01", self.data)
+
+        self.assertEqual(series[0], self.data[0])
+        self.assertEqual(series[-1], self.data[-1])
+        with self.assertRaises(IndexError):
+            _ = series[10]
+
+        sliced = series[1:3]
+        self.assertIsInstance(sliced, Series)
+        self.assertEqual(sliced, Series("L-01", self.data[1:3]))
+        self.assertEqual(series[::2], Series("L-01", [self.data[0], self.data[2]]))
+
+        with self.assertRaises(MissingDataError):
+            _ = series[::-1]
+
+        for bad_index in (True, False, "0", 1.5):
+            with self.subTest(bad_index), self.assertRaises(TypeError):
+                _ = series[bad_index]  # type: ignore[index]
 
 class TestStation(unittest.TestCase):
 

@@ -357,6 +357,11 @@ class Observation:
             f"sensor_id={self.sensor_id!r}, value={self.value}{status})"
         )
 
+    def __lt__(self, other: object) -> bool:
+        """Orders observations chronologically by timestamp (and sensor_id on a tie)."""
+        if not isinstance(other, Observation):
+            return NotImplemented
+        return (self.timestamp, self.sensor_id) < (other.timestamp, other.sensor_id)
 
 class Series:
     """A collection of observations for a specific sensor.
@@ -433,6 +438,30 @@ class Series:
     def __iter__(self) -> Iterator[Observation]:
         """Iterates over the observations in chronological order."""
         return iter(self._observations)
+
+    def __getitem__(self, index: int | slice) -> "Observation | Series":
+        """Returns a single observation by index or a new Series for a slice."""
+        if isinstance(index, bool):
+            raise TypeError("Series indices must be integers or slices, not bool.")
+        if isinstance(index, int):
+            return self._observations[index]
+        if isinstance(index, slice):
+            return Series(self.sensor_id, self._observations[index])
+        raise TypeError(
+            f"Series indices must be integers or slices, not {type(index).__name__}."
+        )
+
+    def __eq__(self, other: object) -> bool:
+        """Returns True if both series belong to the same sensor and hold equal observations."""
+        if not isinstance(other, Series):
+            return NotImplemented
+        return (
+                self.sensor_id == other.sensor_id
+                and self._observations == other._observations
+        )
+
+    def __repr__(self) -> str:
+        return f"Series(sensor_id={self.sensor_id!r}, count={len(self)})"
 
     def to_dict(self) -> dict[str, Any]:
         """Returns the series as a dictionary; each observation is Observation.to_dict()."""
