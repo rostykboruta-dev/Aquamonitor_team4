@@ -278,6 +278,15 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
 * `format_metrics_table(metrics: dict[str, float], unit: str = "m") -> str` — console table of forecast quality:
   RMSE and MAE in `unit`, MAPE in percent, R2 without a unit, `NaN` shown as `-`.
 
+Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
+* `make_time_series_figure(series: Series, forecast: list[tuple[datetime, float]] | None = None, unit: str = "m")
+  -> Figure` — the same plot as `build_time_series_plot`, returned instead of saved; the lines are labelled
+  `"Observed"` and `"Forecast"`.
+* `make_level_histogram_figure(series: Series, bins: int = 20, unit: str = "m") -> Figure` — the same histogram as
+  `build_level_histogram`, returned instead of saved.
+* Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
+  keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
+
 ---
 
 ## 5. Infrastructure and CLI (`src/aquamonitor/infra.py`, `cli.py`)
