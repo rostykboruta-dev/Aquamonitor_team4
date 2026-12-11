@@ -156,6 +156,8 @@ When the code is merged, its owner moves the description into the section of tha
     changed copy is made with `dataclasses.replace`.
   * `is_missing() -> bool` — returns `True` if `value is None`.
   * `obs1 < obs2` (`__lt__`) — orders observations chronologically by `timestamp` (and `sensor_id` on a tie), so `sorted(...)` orders readings in time.
+    `<=`, `>` and `>=` (week 7) use the same `(timestamp, sensor_id)` key, so two readings of the same time and sensor
+    are neither earlier nor later than each other, even when their values differ (`==` compares all fields).
 * **`Series(sensor_id: str, observations: list[Observation] | None = None)`**
   * `add_observation(obs: Observation)` — checks `sensor_id` and that time strictly increases
     (`MissingDataError` for an earlier or a duplicate timestamp).
@@ -164,7 +166,8 @@ When the code is merged, its owner moves the description into the section of tha
   * `get_valid_observations() -> list[Observation]` — returns observations without missing values.
   * `count_missing() -> int` — returns number of missing values.
   * `len(series)` and `for obs in series` — number of observations and iteration in chronological order.
-  * `series[i]`, `series[a:b]`, `series1 == series2` and `repr(series)` — indexing returns an `Observation`, slicing returns a new `Series` (raising `MissingDataError` if a negative step breaks chronology), and equality compares `sensor_id` and observations.
+  * `series[i]`, `series[a:b]`, `series1 == series2` and `repr(series)` — indexing returns an `Observation`, slicing returns a new `Series` (a negative step that would reverse two or more observations, e.g. `series[::-1]`,
+    raises `MissingDataError` with a message that suggests `list(series)[::-1]`), and equality compares `sensor_id` and observations.
 * **`ForecastResult`** — a frozen dataclass (rule 9): `sensor_id: str`, `model: str`, `timestamps: list[datetime]`,
   `values: list[float]`, `lower: list[float] | None = None`, `upper: list[float] | None = None`,
   `metrics: dict[str, float] | None = None`.
@@ -186,6 +189,9 @@ When the code is merged, its owner moves the description into the section of tha
   * `evaluate(series: Series) -> list[AlertEvent]` — episodes of the series at WATCH or higher, in time order.
     Consecutive known values at the same level form one event, a change of the level starts a new one; missing
     values are skipped and do not split an event. A calm or empty series gives `[]`.
+  * `to_dict() -> dict` and `Threshold.from_dict(data)` (week 7) — `{"schema_version": 1, "watch", "warning", "danger"}`,
+    so the limits can be kept in a JSON file; bad data raises `HydroError` as in section "Serialization", limits that are
+    not finite numbers or do not grow raise `ThresholdError`.
 * **`AlertEvent`** — a frozen dataclass: `sensor_id: str`, `level: AlertLevel`, `start: datetime`, `end: datetime`
   (times of the first and the last observation of the episode), `peak: float` (the highest value in it).
 * The alarm panel of the window (role E) shows `threshold.level_of(...)` of the last value; `services.check_alerts`

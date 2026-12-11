@@ -229,3 +229,31 @@ python -m unittest tests.test_domain -v
 $env:PYTHONPATH="src"
 python -m unittest tests.test_domain -v
 ```
+---
+
+## Тиждень 7
+**Date:** 2026-12-11
+**Author:** Бачинський Олег
+ 
+## 1. Зроблено
+* Закрито залишки з тижня 6  «Серіалізація Threshold і дві вади Series / Observation»
+  * `Threshold.to_dict()` / `Threshold.from_dict(data)` зі `schema_version`, як у `Observation` і `ForecastResult`: межі тривоги можна зберегти в JSON і прочитати назад. Погані дані дають `HydroError`, погані межі — `ThresholdError`.
+  * `series[::-1]` і будь-який зріз із від'ємним кроком, що розвернув би два чи більше спостереження, дає `MissingDataError` зі зрозумілим текстом і підказкою `list(series)[::-1]`. Зріз з одного спостереження (`series[3:2:-1]`) працює.
+  * `Observation` тепер підтримує `<=`, `>` і `>=`, з тим самим порядком за `(timestamp, sensor_id)`, що й `<`.
+* 6 нових тестів у `tests/test_domain.py`, зокрема на погані дані `Threshold.from_dict` і порівняння з іншим типом. Розділ 1 у `docs/spec.md` оновлено.
+ 
+## 2. Рефакторинг
+* Замість `functools.total_ordering` порівняння `Observation` написано явно через `_order_key()`. Навіщо: `total_ordering` будує `>` і `<=` з `__eq__` dataclass, а той порівнює ще й `value` і `status`. Для двох вимірювань одного часу з різними значеннями виходило `a > b` і `b > a` одночасно (перевірено). З ключем таких суперечностей немає.
+ 
+## 3. Не зроблено
+* Межі тривоги в `AppConfig` досі задаються списком `alert_thresholds`, а не словником `Threshold.to_dict()`. Перейти на словник можна, коли з'являться справжні межі для поста.
+ 
+## 4. Обережно
+* `a <= b and a >= b` при `a != b` — нормальна ситуація: однаковий час і датчик, але різні значення. Для пошуку дублікатів використовуйте `==`, а не порівняння порядку.
+* Не повертайте `total_ordering`, поки `__eq__` dataclass порівнює всі поля, — див. розділ 2.
+ 
+## 5. Як запустити
+````powershell
+python run_tests.py
+python -m unittest tests.test_domain -v
+````

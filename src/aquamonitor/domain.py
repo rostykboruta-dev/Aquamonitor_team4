@@ -358,11 +358,35 @@ class Observation:
             f"sensor_id={self.sensor_id!r}, value={self.value}{status})"
         )
 
+    # Ordering compares (timestamp, sensor_id) only. functools.total_ordering is not used:
+    # it builds > and <= from the dataclass __eq__, which also compares value and status,
+    # so two readings of the same time with different values would be both > and < each other.
+    def _order_key(self) -> tuple[datetime, str]:
+        return self.timestamp, self.sensor_id
+
     def __lt__(self, other: object) -> bool:
         """Orders observations chronologically by timestamp (and sensor_id on a tie)."""
         if not isinstance(other, Observation):
             return NotImplemented
-        return (self.timestamp, self.sensor_id) < (other.timestamp, other.sensor_id)
+        return self._order_key() < other._order_key()
+
+    def __le__(self, other: object) -> bool:
+        """True if this observation is not later than other (same order as __lt__)."""
+        if not isinstance(other, Observation):
+            return NotImplemented
+        return self._order_key() <= other._order_key()
+
+    def __gt__(self, other: object) -> bool:
+        """True if this observation is later than other (same order as __lt__)."""
+        if not isinstance(other, Observation):
+            return NotImplemented
+        return self._order_key() > other._order_key()
+
+    def __ge__(self, other: object) -> bool:
+        """True if this observation is not earlier than other (same order as __lt__)."""
+        if not isinstance(other, Observation):
+            return NotImplemented
+        return self._order_key() >= other._order_key()
 
 class Series:
     """A collection of observations for a specific sensor.
@@ -441,13 +465,26 @@ class Series:
         return iter(self._observations)
 
     def __getitem__(self, index: int | slice) -> "Observation | Series":
-        """Returns a single observation by index or a new Series for a slice."""
+        """Returns a single observation by index or a new Series for a slice.
+
+        Raises:
+            TypeError: If index is not an int or a slice (a bool is not an index).
+            MissingDataError: If a negative step would put two or more observations
+                in reverse time order, e.g. series[::-1].
+        """
         if isinstance(index, bool):
             raise TypeError("Series indices must be integers or slices, not bool.")
         if isinstance(index, int):
             return self._observations[index]
         if isinstance(index, slice):
-            return Series(self.sensor_id, self._observations[index])
+            selected = self._observations[index]
+            if index.step is not None and index.step < 0 and len(selected) > 1:
+                raise MissingDataError(
+                    f"A Series must stay in time order, so a slice with a negative step "
+                    f"({index.step}) cannot be taken; use list(series)[::-1] or "
+                    f"reversed(list(series)) to walk it backwards."
+                )
+            return Series(self.sensor_id, selected)
         raise TypeError(
             f"Series indices must be integers or slices, not {type(index).__name__}."
         )
@@ -705,6 +742,38 @@ class Threshold:
             raise ThresholdError("threshold limits must grow: watch < warning < danger.")
         for name, limit in zip(("watch", "warning", "danger"), limits):
             object.__setattr__(self, name, float(limit))
+
+    def to_dict(self) -> dict[str, Any]:
+        """Returns the limits as a dictionary of plain values, ready for JSON or a config file."""
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "watch": self.watch,
+            "warning": self.warning,
+            "danger": self.danger,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Threshold":
+        """Creates the limits from a dictionary made by to_dict.
+
+        Args:
+            data: {"schema_version": 1, "watch": ..., "warning": ..., "danger": ...}.
+
+        Returns:
+            Threshold: The limits, checked as in the constructor.
+
+        Raises:
+            HydroError: If data is not such a dictionary, its schema_version is
+                unknown or a limit is missing.
+            ThresholdError: If the limits are not finite numbers or do not grow.
+        """
+        kind = "Threshold"
+        data = _check_schema(data, kind)
+        return cls(
+            watch=_field(data, "watch", kind),
+            warning=_field(data, "warning", kind),
+            danger=_field(data, "danger", kind),
+        )
 
     def level_of(self, value: float | None) -> AlertLevel:
         """Return the alert level of one value; a missing value (None) is NORMAL."""
