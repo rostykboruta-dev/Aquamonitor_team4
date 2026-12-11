@@ -164,3 +164,26 @@ aquamonitor report --input tests/data/usgs_sample.json --group-by day --plot lev
 python run_tests.py
 python -m unittest tests.test_analytics -v
 ```
+
+---
+
+## Тиждень 7
+**Date:** 2026-12-11
+**Author:** Антоняк Костянтин
+
+## 1. Зроблено
+* Додано `notebooks/report.ipynb`: звіт читає локальний зразок через `services.load_series`, будує прогнози через `services.run_forecast` та показує чотири типи графіків: часовий ряд із прогнозом, гістограму, погодинну динаміку та boxplot за годиною доби.
+* Порівняно MAE, RMSE, MAPE і R2 на відкладених точках для наївної моделі, МНК і AR(p). Окремо заміряно час ковзних статистик на Python і NumPy, перевіряючи збіг результатів. Таблиці експортуються в CSV.
+* README доповнено інструкцією запуску; `notebooks/output/` виключено з git.
+
+## 2. Рішення та обмеження
+* Звіт використовує зразок без інтернету; його 48 точок недостатньо для надійних загальних висновків про точність або швидкість.
+* JupyterLab встановлюється окремо, оскільки не входить у залежності застосунку. Експорт за замовчуванням у `notebooks/output/`, змінити каталог можна через `AQUAMONITOR_REPORT_DIR`.
+
+## 3. Як запустити
+```powershell
+pip install -e .
+pip install jupyterlab
+jupyter lab
+```
+Відкрити `notebooks/report.ipynb` і виконати всі комірки.

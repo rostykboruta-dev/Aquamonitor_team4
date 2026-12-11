@@ -363,6 +363,12 @@ Pandas pipeline (week 5, role D). DataFrames do not leave `analytics` and the no
   cannot be computed), so other modules use it without pandas. A bad `max_lag_hours` raises `ValueError`.
 * The rain series needs hourly (or finer) data for the lags to mean hours; its source is chosen by role B.
 
+Week 7 report: `notebooks/report.ipynb` loads the local USGS sample through `services`,
+displays observed and forecast time series, a histogram, hourly averages and an hourly
+boxplot, and exports model accuracy and Python/NumPy rolling-statistic timings to CSV.
+The output directory defaults to `notebooks/output/` and can be set with
+`AQUAMONITOR_REPORT_DIR`. Jupyter is an optional separate installation.
+
 Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used):
 * `PLOT_STYLE: dict[str, Any]` and `styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Figure, Axes]`
   — the common look of every plot (size, grid, colours, axis labels).
