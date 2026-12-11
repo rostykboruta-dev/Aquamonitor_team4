@@ -321,8 +321,24 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   * The number of rejected records is printed to stderr as `[CLEAN] Rejected N records`; details go to the log.
 * Exit codes: `0` success; `1` — `HydroError`, `ValueError` or `OSError` (message `Error: ...` on stderr, no traceback)
   or no command given (help is printed); `2` — invalid arguments (argparse).
-* Installation: `pip install -e .` provides the `aquamonitor` command; `python -m aquamonitor` runs the same `main()`.
+* Installation: `pip install -e .` provides the `aquamonitor` command and the `aquamonitor-gui` window;
+  `python -m aquamonitor` with arguments runs the CLI, without arguments it opens the window.
 * `run_tests.py` (repository root) runs all tests without installing the package; exit code 0 or 1.
+
+Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
+* `MainWindow(root, config: AppConfig)` — the view: station (list of `STATIONS` or any USGS site number),
+  dates "From" / "To", horizon slider 1–48 h, buttons "Load" and "Forecast", a status line and a text field
+  with the result. Errors are shown with `messagebox`; it has no logic of its own.
+* `MainPresenter(view, run_in_background=run_now, api=services, data_dir=None)` — `on_load()` checks the input,
+  downloads the period with `services.fetch_to_file` in a background thread and loads it with
+  `services.load_series`; `on_forecast()` calls `services.run_forecast` and shows `describe_forecast`.
+  `HydroError`, `ValueError` and `OSError` are shown as messages, the window keeps working. It does not
+  import tkinter, so tests use a fake view.
+* `parse_inputs(site, start, end, horizon, today=None) -> tuple[str, str, float]` — site number (8–15 digits),
+  USGS period `"YYYY-MM-DD/YYYY-MM-DD"` and horizon; a bad value raises `ValueError` with a message for the user
+  (start not before end, end in the future, more than 366 days, horizon outside 1–48 h).
+* `thread_runner(root)` runs the download in a thread and returns its result to the window through
+  `root.after`. The plot in the window and the alarm panel come in the next weeks.
 
 Planned (week 3, role E):
 * `@retry(n)` for network errors in `fetch`, `@cached`; `level_range` for `LevelGauge` read from the configuration.
