@@ -1,11 +1,9 @@
 import math
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any
 
-from aquamonitor.domain import Observation, Series
-
-Period = Literal["day", "week", "month"]
+from aquamonitor.domain import Observation, Period, Series
 
 
 def _week_key(moment: datetime) -> str:

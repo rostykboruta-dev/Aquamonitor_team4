@@ -4,9 +4,11 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import get_args
 from unittest.mock import patch
 
 from aquamonitor.cli import main
+from aquamonitor.domain import Period
 
 
 SAMPLE = Path(__file__).parent / "data" / "usgs_sample.json"
@@ -51,6 +53,20 @@ class TestCLI(unittest.TestCase):
         ):
             main()
         return out.getvalue()
+
+    def test_group_by_accepts_every_period(self) -> None:
+        """Test that --group-by takes its choices from domain.Period"""
+        for period in get_args(Period):
+            with self.subTest(period):
+                printed = self.run_main("report", "--input", str(SAMPLE), "--group-by", period)
+                self.assertIn(f"({period.upper()})", printed)
+
+    def test_group_by_rejects_an_unknown_period(self) -> None:
+        """Test that the parser rejects a period that is not in domain.Period"""
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_main("report", "--input", str(SAMPLE), "--group-by", "year")
+
+        self.assertEqual(ctx.exception.code, 2)
 
     def test_report_plot_saves_histogram(self) -> None:
         """Test that 'report --plot' saves a PNG histogram next to the table"""

@@ -151,3 +151,54 @@ python -m unittest tests.test_core -v
 $env:PYTHONPATH="src"
 python -m unittest tests.test_core -v
 ```
+
+---
+
+## Тиждень 4
+
+**Date:** 2026-12-11
+**Author:** Казбан Сергій
+
+### 1. Зроблено
+
+* Тиждень 4 команда присвятила архітектурі. У `docs/spec.md` додано розділ «0. Architecture»: шари, таблиця дозволених імпортів, 10 правил і інтерфейси тижня 4 для всіх ролей (PR #17). Після злиття коду опис `core` перенесено з розділу 0 у розділ 3 (PR #23).
+* `core.py`: тип `Forecaster`, реєстр моделей `FORECASTERS` і `get_forecaster(name)`, через який `services.run_forecast` обирає модель за назвою (PR #19).
+* `core.py` відкидає NaN і нескінченність (`ValueError`) у ковзних статистиках, прогнозі й метриках, зокрема коли їх повертає модель (PR #19).
+* Виправлено помилку: `aquamonitor forecast --horizon inf` падав з `OverflowError`. Тепер `hours_to_steps` дає `ValueError` для NaN, нескінченності й завеликої кількості годин (PR #19).
+* `tests/test_architecture.py` через `ast` перевіряє, що модулі імпортують лише дозволене таблицею зі spec і що нижче `cli` / `ui` немає `print`, `input`, `sys.exit` чи `messagebox` (PR #20). Злитий після `services.py`, тепер зелений.
+* `tests/helpers.py` зі спільними `START`, `SAMPLE`, `make_timestamps`, `make_obs`, `make_series`; `test_core.py` бере їх звідти (PR #21).
+* CI: `.github/workflows/tests.yml` запускає тести на кожен PR (Python 3.11 і 3.13); шаблон PR з чек-листом рев'ю; `.idea/` у `.gitignore` (PR #18).
+* 12 нових тестів: 6 у `test_core.py`, 6 у `test_architecture.py`, зокрема на погані дані.
+* Рев'ю: у #22 (Бачинський, `sensor_id`) — зауваження щодо spec і двох крайових випадків, після виправлень Approve; у #26 (Борута, `services.py`) — перевірка тесту архітектури на його гілці й коментар про тимчасовий `ForecastResult`.
+
+### 2. Рефакторинг
+
+* У `core.py` функції згруповано під заголовками `# --- ... ---` (правило 10 зі spec), а `_check_horizon` перенесено до інших перевірок на початок файлу. `evaluate_forecast` і `walk_forward` тепер приймають `forecaster: Forecaster` замість довгого `Callable[...]`; сигнатури не змінились. Навіщо: на тижні 5 у `core.py` додадуться NumPy-версії, а згодом МНК і AR(p), і без груп у файлі буде важко орієнтуватися.
+
+### 3. Не зроблено
+
+* Перевести інші тестові файли на `tests/helpers.py` — це роблять власники модулів, коли змінюють свої тести.
+
+### 4. Проблеми
+
+* Якщо пакет колись встановлено з іншої теки (`pip install -e` в іншому місці), команда `aquamonitor` і `python -m unittest` запускають старий код. `python run_tests.py` цього не має, бо сам додає `src/`. Рішення: `python -m pip install -e .` у корені репозиторію.
+* `.gitignore` ігнорує всі `*.log`, зокрема журнали гідропоста в `data/`; для них потрібен виняток `!data/*.log` (картка `read_observations`, роль B).
+
+### 5. Далі
+
+* Тиждень 5 (роль C): векторизація ковзних статистик на NumPy і заміри пришвидшення на рядах 10³–10⁶ точок. Результат має збігатися з версіями на чистому Python, а NumPy не виходить за межі `core.py` (правило 4).
+* Тижні 6–7: МНК і AR(p) з опадами в реєстрі `FORECASTERS`, довірча смуга. Нову модель автоматично перевіряє тест `test_every_registered_model_works_with_the_evaluation`.
+
+### 6. Обережно
+
+* Нова модель прогнозу додається лише через `FORECASTERS`, із сигнатурою `(values, horizon) -> list[float]` і без NaN у результаті.
+* Новий модуль або новий дозволений імпорт спершу записати в таблицю розділу 0 у `docs/spec.md` і в `ALLOWED` у `tests/test_architecture.py`, інакше тест архітектури впаде.
+* Функції, яким потрібен час, приймають `Series` або його мітки часу; чисті обчислення — `list[float]` (розділ 3 spec).
+
+### 7. Як запустити
+
+```
+python run_tests.py
+$env:PYTHONPATH="src"
+python -m unittest tests.test_core tests.test_architecture -v
+```

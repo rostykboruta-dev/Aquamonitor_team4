@@ -3,9 +3,11 @@ import json
 import math
 import unittest
 from datetime import datetime, timezone, timedelta
+from typing import get_args
 from aquamonitor.domain import (
     SCHEMA_VERSION,
     ForecastResult,
+    Period,
     Sensor,
     LevelGauge,
     RainGauge,
@@ -533,6 +535,12 @@ class TestToDictFromDict(unittest.TestCase):
         for name, (cls, data) in cases.items():
             with self.subTest(name), self.assertRaises(HydroError):
                 cls.from_dict(data)  # type: ignore[attr-defined]
+
+
+class TestPeriod(unittest.TestCase):
+
+    def test_period_lists_the_report_periods(self) -> None:
+        self.assertEqual(get_args(Period), ("day", "week", "month"))
 
 
 if __name__ == "__main__":
