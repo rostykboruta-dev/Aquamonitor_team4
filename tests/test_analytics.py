@@ -5,7 +5,9 @@ from unittest.mock import patch
 
 import os
 import tempfile
+from typing import get_args
 
+from aquamonitor import analytics, domain
 from aquamonitor.analytics import (
     aggregate_by_period,
     build_level_histogram,
@@ -136,6 +138,21 @@ class TestMetricsTable(unittest.TestCase):
         self.assertIn("RMSE     |     0.0123 m", table)
         self.assertIn("MAPE     |          -", table)
         self.assertIn("R2       |     0.5000", table)
+
+
+class TestPeriodFromDomain(unittest.TestCase):
+
+    def test_analytics_uses_the_period_of_domain(self) -> None:
+        self.assertIs(analytics.Period, domain.Period)
+
+    def test_every_period_has_a_grouping_key(self) -> None:
+        self.assertEqual(set(analytics._PERIOD_KEYS), set(get_args(domain.Period)))
+
+    def test_unknown_period_raises_value_error(self) -> None:
+        series = Series("L-01", [Observation(datetime(2026, 12, 11, tzinfo=timezone.utc),
+                                             "L-01", 1.0)])
+        with self.assertRaises(ValueError):
+            aggregate_by_period(series, "year")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

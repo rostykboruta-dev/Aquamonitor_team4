@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from aquamonitor.analytics import Period, generate_console_report
+from aquamonitor.analytics import generate_console_report
 from aquamonitor.core import (
     evaluate_forecast,
     forecast_timestamps,
@@ -17,7 +17,7 @@ from aquamonitor.dataio import (
     parse_log_line,
     parse_usgs_json,
 )
-from aquamonitor.domain import HydroError, Observation, Series, ForecastResult
+from aquamonitor.domain import HydroError, Observation, Period, Series, ForecastResult
 from aquamonitor.infra import log_call, logger, timed
 
 

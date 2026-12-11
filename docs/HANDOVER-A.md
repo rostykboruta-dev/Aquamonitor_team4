@@ -98,6 +98,7 @@ python -m unittest tests.test_domain -v
 **Author:** Антоняк Констянтин
 
 ## 1. Зроблено
+* `Period = Literal["day", "week", "month"]` перенесено з `analytics.py` у `domain.py`. `analytics`, `services` і `cli` тепер імпортують його з `domain`, а `cli` бере варіанти `--group-by` з `typing.get_args(Period)` замість власного списку. 6 нових тестів: значення `Period` (`test_domain.py`); `analytics.Period` — це той самий об'єкт, що й `domain.Period`, кожен період має ключ групування, невідомий період дає `ValueError` (`test_analytics.py`); `--group-by` приймає кожен період і відкидає `year` з кодом 2 (`test_cli.py`). Опис у spec перенесено з розділу 0 у розділ 1 («Types»), розділи 4 і 5 оновлено.
 * `ForecastResult` — frozen dataclass для результату прогнозу: `sensor_id`, `model`, `timestamps`, `values`, необов'язкові межі довірчої смуги `lower` і `upper` та `metrics`. Його повертатиме `services.run_forecast` (роль E). Експортується з `aquamonitor`.
 * Перевірки в `__post_init__`, усі дають `HydroError`: порожній `sensor_id` чи `model`, прогноз без точок, списки різної довжини, час без часової зони або такий, що не зростає, NaN, нескінченність чи `bool` серед значень і меж, лише одна межа з двох, `lower > upper` у будь-якій точці (повідомлення називає номер точки), `metrics` не у форматі «назва → число». `dataclasses.replace` перевіряє все заново.
 * `to_dict()` і `from_dict(data)` для `Observation`, `Series` і `ForecastResult`. Кожен словник має `"schema_version": 1` (стала `SCHEMA_VERSION`), час записується через `isoformat()`. Інша або відсутня версія, не словник, відсутній ключ, час не в ISO 8601 дають `HydroError`.
@@ -109,6 +110,8 @@ python -m unittest tests.test_domain -v
 * Запис «Тиждень 3» у цьому файлі (роль A тоді була в Бачинського) — окрема картка; його треба вставити перед цим розділом.
 
 ## 3. Ухвалені рішення
+* `Period` лежить у `domain.py`, бо це спільний тип для `analytics`, `services`, `cli` і майбутнього вікна, а `domain` нікого не імпортує (правило 8). Ключі групування (`_PERIOD_KEYS`) лишилися в `analytics`: це логіка звіту, не модель. Тест стежить, щоб для кожного значення `Period` ключ був.
+* `infra.AppConfig.group_by` і далі звичайний `str` без перевірки на `Period`: за таблицею імпортів `infra` нічого не імпортує з пакета. Невідомий період з конфігурації дає `Error: ...` уже під час `report`.
 * Окрім того, що вимагала spec (довжини списків і `lower ≤ upper`), додано перевірки часу (з часовою зоною, строго зростає) і чисел (скінченні, не `bool`). Це ті самі правила, що вже діють для `Observation` і `Series` та для входу функцій `core`, тож прогноз не може бути «гіршим» за дані, з яких він зроблений.
 * `lower` і `upper` задаються лише разом: смуга з однією межею не має сенсу, і так не треба вирішувати, з чим порівнювати.
 * У `metrics` NaN дозволено: `calculate_metrics` повертає NaN для MAPE, коли всі фактичні значення нульові, і для R2 на сталому ряді.
@@ -122,6 +125,7 @@ python -m unittest tests.test_domain -v
 * NaN у `metrics` `json.dumps` записує як `NaN`. Python читає це назад, але це не стандартний JSON, і інші програми (браузер, JavaScript) такий файл не прочитають.
 
 ## 5. Далі
+* Роль E: вікно tkinter (тиждень 5) бере варіанти періоду з `typing.get_args(Period)`, як `cli`. Новий період додається в `domain.Period` і ключ групування в `analytics._PERIOD_KEYS`, більше нічого міняти не треба.
 * Роль E: `services.run_forecast` повертає `ForecastResult(series.sensor_id, model, forecast_timestamps(...), values, metrics=...)`; для збереження прогнозу у файл — `json.dump(result.to_dict(), f)`.
 * Роль C: довірча смуга (тижні 6–7) лягає в `lower` / `upper`; межі мають бути скінченними, а `lower ≤ upper`.
 * Роль A, наступна картка: `Observation` як frozen dataclass. Методи `to_dict` / `from_dict` переносяться без змін.
