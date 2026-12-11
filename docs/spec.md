@@ -105,13 +105,6 @@ When the code is merged, its owner moves the description into the section of tha
   * Functions that take `values` (rolling statistics, forecasts, metrics) raise `ValueError`
     for NaN or infinity.
   * Functions that need time take a `Series`; pure computations take `list[float]`.
-* **`infra.py` (role E)** — `load_config(config_path: str) -> AppConfig` moves here from
-  `cli.py`. `AppConfig` is a frozen dataclass with the default of every setting:
-  `period: str = "P7D"`, `group_by: str = "day"`, `horizon: float = 12.0` (hours).
-  * A missing file gives `AppConfig()`; INI strings are converted to the field types; a
-    `horizon` that is not a positive number raises `ValueError`; unknown keys are logged and
-    ignored.
-  * The tests of `load_config` move from `test_cli.py` to `test_infra.py`.
 * **`cli.py` (role E)** — a command is bound to its handler with
   `subparser.set_defaults(handler=...)` instead of an `if` / `elif` chain.
 * **`services.py` (role E)**:
@@ -279,14 +272,23 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   (UTF-8, `asctime levelname name: message`); called once at the start of `main()`.
 * `@timed` — logs the execution time of the function at INFO, also when it raises.
 * `@log_call` — logs every call and, if the function raises, the exception with its traceback, then re-raises it.
+* `AppConfig` — frozen dataclass with the default of every setting: `period: str = "P7D"`,
+  `group_by: str = "day"`, `horizon: float = 12.0` (hours). `period` and `group_by` must be
+  non-empty strings and `horizon` a positive finite number (not `bool`), otherwise `ValueError`;
+  an `int` horizon becomes `float`. A changed copy is made with `dataclasses.replace`.
+* `load_config(config_path: str) -> AppConfig` (moved here from `cli.py`):
+  * `.json` — one object with the settings at the top level; a JSON that is broken or is not an
+    object raises `ValueError`.
+  * `.ini` — the `[aquamonitor]` section; strings are converted to the field types.
+  * A missing file or a missing `[aquamonitor]` section logs a warning and returns `AppConfig()`;
+    a setting that is not in the file keeps its default; an unknown key is logged and ignored;
+    another extension or an invalid value (for example `horizon <= 0`) raises `ValueError`.
 
 ### `cli.py`
-* `load_config(config_path: str) -> dict[str, Any]`
-  * `.json` — one object with the settings at the top level; a JSON that is broken or is not an object raises `ValueError`.
-  * `.ini` — the `[aquamonitor]` section; values stay strings; a broken file raises `ValueError`.
-  * A missing file or a missing `[aquamonitor]` section logs a warning and returns `{}`; another extension raises `ValueError`.
-  * Keys used now: `period` (for `fetch`), `group_by` (for `report`), `horizon` in hours (for `forecast`);
-    a command-line argument wins over the configuration.
+* `main()` reads the settings once with `infra.load_config`; `period` (for `fetch`),
+  `group_by` (for `report`) and `horizon` in hours (for `forecast`) come from `AppConfig`,
+  and a command-line argument wins over the configuration. The defaults in the help texts
+  are read from `AppConfig`, too.
 * `main() -> None` — `aquamonitor [--config FILE] <command>`, default `--config config.json`:
   * `fetch --site CODE [--period P7D] --out FILE` — downloads gauge height (`00065`) with `fetch_usgs_json`
     and saves the JSON text to `FILE`.
