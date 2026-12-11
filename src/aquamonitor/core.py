@@ -1,6 +1,6 @@
 import math
 from bisect import bisect_left
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 
 import numpy as np
@@ -110,7 +110,7 @@ def _rolling(
 _BLOCK_ELEMENTS = 1 << 22
 
 
-def _blocks(array: np.ndarray, window: int, pad: float):
+def _blocks(array: np.ndarray, window: int, pad: float) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
     """Yield (start, stop, rows, count) blocks of trailing windows.
 
     `rows` is a 2-D view: row i is the window ending at position start + i,
