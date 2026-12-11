@@ -92,3 +92,48 @@ python -m unittest tests.test_domain -v
 ```
 
 ---
+
+## Тиждень 4
+**Date:** 2026-12-11
+**Author:** Антоняк Констянтин
+
+## 1. Зроблено
+* `ForecastResult` — frozen dataclass для результату прогнозу: `sensor_id`, `model`, `timestamps`, `values`, необов'язкові межі довірчої смуги `lower` і `upper` та `metrics`. Його повертатиме `services.run_forecast` (роль E). Експортується з `aquamonitor`.
+* Перевірки в `__post_init__`, усі дають `HydroError`: порожній `sensor_id` чи `model`, прогноз без точок, списки різної довжини, час без часової зони або такий, що не зростає, NaN, нескінченність чи `bool` серед значень і меж, лише одна межа з двох, `lower > upper` у будь-якій точці (повідомлення називає номер точки), `metrics` не у форматі «назва → число». `dataclasses.replace` перевіряє все заново.
+* `to_dict()` і `from_dict(data)` для `Observation`, `Series` і `ForecastResult`. Кожен словник має `"schema_version": 1` (стала `SCHEMA_VERSION`), час записується через `isoformat()`. Інша або відсутня версія, не словник, відсутній ключ, час не в ISO 8601 дають `HydroError`.
+* 15 нових тестів у `tests/test_domain.py` (класи `TestForecastResult` і `TestToDictFromDict`), серед них на погані дані: 13 випадків зіпсованого `ForecastResult`, невідомі версії схеми для всіх трьох класів, зіпсовані словники. Прогноз проходить повне коло через `json.dumps` / `json.loads`.
+* `docs/spec.md`: опис `ForecastResult` і серіалізації перенесено з розділу 0 у розділ 1.
+
+## 2. Не зроблено
+* `Observation` як frozen dataclass, `Period` у `domain.py`, групи `# --- <Тема> ---` у `domain.py` — окремі картки тижня 4.
+* Запис «Тиждень 3» у цьому файлі (роль A тоді була в Бачинського) — окрема картка; його треба вставити перед цим розділом.
+
+## 3. Ухвалені рішення
+* Окрім того, що вимагала spec (довжини списків і `lower ≤ upper`), додано перевірки часу (з часовою зоною, строго зростає) і чисел (скінченні, не `bool`). Це ті самі правила, що вже діють для `Observation` і `Series` та для входу функцій `core`, тож прогноз не може бути «гіршим» за дані, з яких він зроблений.
+* `lower` і `upper` задаються лише разом: смуга з однією межею не має сенсу, і так не треба вирішувати, з чим порівнювати.
+* У `metrics` NaN дозволено: `calculate_metrics` повертає NaN для MAPE, коли всі фактичні значення нульові, і для R2 на сталому ряді.
+* Списки копіюються в `__post_init__`: frozen dataclass забороняє лише присвоєння полів, а зміна переданого списку інакше змінила б і результат.
+* `schema_version` має бути саме цілим `1`: `True`, `1.0` і `"1"` відкидаються, хоча Python вважає `True == 1`.
+* `Series.to_dict()` вкладає повні `Observation.to_dict()` (з версією і `sensor_id` у кожному). Це трохи довше, зате формат спостереження один скрізь, а `Series.from_dict` перевіряє, що всі спостереження належать ряду.
+* Помилки — `HydroError`, як записано в spec. Для спостережень лишаються помилки конструктора (`SensorError`, `MissingDataError`), обидві — підкласи `HydroError`.
+
+## 4. Проблеми
+* `ForecastResult` не можна хешувати (`hash()` дає `TypeError`), бо поля — списки. Покласти його в `set` чи зробити ключем `dict` не вийде; поки це нікому не потрібно.
+* NaN у `metrics` `json.dumps` записує як `NaN`. Python читає це назад, але це не стандартний JSON, і інші програми (браузер, JavaScript) такий файл не прочитають.
+
+## 5. Далі
+* Роль E: `services.run_forecast` повертає `ForecastResult(series.sensor_id, model, forecast_timestamps(...), values, metrics=...)`; для збереження прогнозу у файл — `json.dump(result.to_dict(), f)`.
+* Роль C: довірча смуга (тижні 6–7) лягає в `lower` / `upper`; межі мають бути скінченними, а `lower ≤ upper`.
+* Роль A, наступна картка: `Observation` як frozen dataclass. Методи `to_dict` / `from_dict` переносяться без змін.
+
+## 6. Обережно
+* `ForecastResult.timestamps` має бути з часовою зоною й без повторів. Час прогнозу з `core.forecast_timestamps` цим умовам відповідає.
+* Не змінюйте поля `ForecastResult` в обхід: нова версія робиться через `dataclasses.replace`, і перевірки при цьому спрацюють знову.
+
+## 7. Як запустити
+```powershell
+$env:PYTHONPATH="src"
+python -m unittest tests.test_domain -v
+```
+
+---
