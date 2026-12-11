@@ -1,8 +1,7 @@
 import math
 import unittest
 
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from datetime import timedelta
 
 from aquamonitor.core import (
     FORECASTERS,
@@ -21,15 +20,8 @@ from aquamonitor.core import (
     nearest_interpolate,
 )
 from aquamonitor.dataio import parse_usgs_json
-from aquamonitor.domain import MissingDataError, Observation, Series
-
-START = datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc)
-SAMPLE = Path(__file__).parent / "data" / "usgs_sample.json"
-
-
-def make_series(points: list[tuple[int, float | None]]) -> Series:
-    """Build a Series from (minutes after START, value) pairs."""
-    return Series("S1", [Observation(START + timedelta(minutes=m), "S1", v) for m, v in points])
+from aquamonitor.domain import MissingDataError, Series
+from tests.helpers import SAMPLE, START, make_series, make_timestamps
 
 
 class TestRollingStats(unittest.TestCase):
@@ -164,13 +156,13 @@ class TestNaiveForecast(unittest.TestCase):
             naive_forecast([1.0, None], 3)
 
     def test_hours_to_steps_for_five_minute_data(self) -> None:
-        stamps = [START + timedelta(minutes=5 * i) for i in range(10)]
+        stamps = make_timestamps(10)
 
         self.assertEqual(hours_to_steps(stamps, 12), 144)
         self.assertEqual(hours_to_steps(stamps, 0.01), 1)
 
     def test_hours_to_steps_rejects_bad_input(self) -> None:
-        stamps = [START, START + timedelta(minutes=5)]
+        stamps = make_timestamps(2)
         for bad_hours in (0, -3, True):
             with self.subTest(bad_hours), self.assertRaises(ValueError):
                 hours_to_steps(stamps, bad_hours)
@@ -200,7 +192,7 @@ class TestMaxGap(unittest.TestCase):
 class TestForecastTimestamps(unittest.TestCase):
 
     def test_forecast_timestamps_continue_the_series(self) -> None:
-        stamps = [START + timedelta(minutes=5 * i) for i in range(4)]
+        stamps = make_timestamps(4)
 
         result = forecast_timestamps(stamps, 3)
 
@@ -208,7 +200,7 @@ class TestForecastTimestamps(unittest.TestCase):
         self.assertEqual(result[-1], START + timedelta(minutes=30))
 
     def test_forecast_timestamps_reject_bad_input(self) -> None:
-        stamps = [START + timedelta(minutes=5 * i) for i in range(4)]
+        stamps = make_timestamps(4)
 
         with self.assertRaises(ValueError):
             forecast_timestamps(stamps[:1], 3)
@@ -334,7 +326,7 @@ class TestNonFiniteValues(unittest.TestCase):
 
     def test_hours_to_steps_rejects_non_finite_and_huge_hours(self) -> None:
         """--horizon inf used to crash the CLI with OverflowError."""
-        stamps = [START, START + timedelta(minutes=5)]
+        stamps = make_timestamps(2)
         for bad in (math.nan, math.inf, 1e300):
             with self.subTest(bad), self.assertRaises(ValueError):
                 hours_to_steps(stamps, bad)
