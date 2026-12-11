@@ -608,6 +608,40 @@ def forecast_timestamps(timestamps: list[datetime], steps: int) -> list[datetime
     step = _median_step(timestamps)
     return [timestamps[-1] + step * n for n in range(1, steps + 1)]
 
+def residual_confidence_band(
+        predicted: list[float],
+        residuals: list[float],
+) -> tuple[list[float], list[float]] | None:
+    """Build a symmetric prediction band from historical forecast errors.
+
+    The band uses the empirical 95th percentile of absolute residuals
+    as the half-width at every forecast step.
+
+    Args:
+        predicted: Forecast values for the future steps.
+        residuals: Observed minus predicted values from historical forecasts.
+
+    Returns:
+        Lower and upper bounds, or None if fewer than two residuals are available.
+
+    Raises:
+        ValueError: If predicted is empty or any input or bound is non-finite.
+        TypeError: If predicted or residuals contains non-numeric items.
+    """
+    forecast = _checked_array(predicted, 1)
+    if not residuals:
+        return None
+
+    errors = _checked_array(residuals, 1)
+    if errors.size < 2:
+        return None
+
+    half_width = np.quantile(np.abs(errors), 0.95)
+    with np.errstate(over="ignore"):
+        lower = forecast - half_width
+        upper = forecast + half_width
+    return _to_floats(lower), _to_floats(upper)
+
 
 # --- Forecast quality ---
 
