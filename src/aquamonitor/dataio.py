@@ -1,13 +1,15 @@
 import dataclasses
 import json
 import math
+import os
 import re
 import statistics
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Iterator
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from aquamonitor.domain import HydroError, Observation, SensorError, convert_units
 
@@ -221,13 +223,62 @@ def parse_log_line(line: str) -> Observation:
                        _sensor_id(match["site"]), value, _FLAGS[match["flag"]])
 
 
-def stream_observations(path: str) -> Iterator[Observation]:
+def read_observations(path: str | os.PathLike[str]) -> list[Observation]:
+    """Reads observations from a `.json` (USGS GeoJSON) or `.log` (station log) file.
+
+    Selects the parser by case-insensitive file extension. Empty lines and `#`
+    comments are ignored in `.log` files. Returns observations sorted by
+    `(sensor_id, timestamp)`.
+
+    Raises:
+        OSError: If the file cannot be opened or read.
+        ParseError: If the extension is unsupported, the file is empty or has no
+            observations, cannot be decoded as UTF-8, or contains malformed data.
+    """
+    file_path = Path(path)
+    ext = file_path.suffix.lower()
+    if ext not in {".json", ".log"}:
+        raise ParseError(f"unsupported file extension {file_path.suffix!r} for {file_path}")
+
+    with file_path.open("rb") as fh:
+        raw_bytes = fh.read()
+
+    if not raw_bytes:
+        raise ParseError(f"empty observation file: {file_path}")
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ParseError(f"cannot decode {file_path} as UTF-8: {exc}") from exc
+
+    if ext == ".json":
+        observations = parse_usgs_json(text)
+    else:
+        observations = []
+        for line_no, raw_line in enumerate(text.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            try:
+                observations.append(parse_log_line(raw_line))
+            except ParseError as exc:
+                raise ParseError(f"{file_path}:{line_no}: {exc}") from exc
+
+    if not observations:
+        raise ParseError(f"no observations found in {file_path}")
+
+    return sorted(observations, key=lambda obs: (obs.sensor_id, obs.timestamp))
+
+
+def stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]:
     """Reads a station log line by line and yields one observation per line.
 
     The file is never loaded whole, so a log of any size takes the memory of
-    one line. Every non-empty line is parsed with parse_log_line; empty lines
-    are skipped. The file is UTF-8 (a byte order mark is allowed) and is closed
-    when the generator is exhausted, closed or garbage-collected.
+    one line. Every line is parsed with parse_log_line; empty lines and `#`
+    comments are skipped, as in read_observations. Unlike read_observations,
+    the observations come in file order, unsorted. The file is UTF-8 (a byte
+    order mark is allowed) and is closed when the generator is exhausted,
+    closed or garbage-collected.
 
     Being a generator, it does nothing until the first observation is asked
     for, so the errors below are raised by next(), not by the call itself.
@@ -236,29 +287,32 @@ def stream_observations(path: str) -> Iterator[Observation]:
         path: Path to the log file.
 
     Yields:
-        Observation: The observation of the next non-empty line, in file order.
+        Observation: The observation of the next line, in file order.
 
     Raises:
         ParseError: If the file cannot be opened or read, or a line is not in
-            the log format; the message names the file and the line number.
+            the log format; the message is "<file>:<line number>: ..." as in
+            read_observations.
     """
+    file_path = Path(path)
     try:
-        file = open(path, "r", encoding="utf-8-sig")
+        file = file_path.open("r", encoding="utf-8-sig")
     except OSError as exc:
-        raise ParseError(f"cannot open log {path!r}: {exc}") from exc
+        raise ParseError(f"cannot open log {file_path}: {exc}") from exc
     with file:
-        number = 0
+        line_no = 0
         try:
-            for number, line in enumerate(file, start=1):
-                if not line.strip():
+            for line_no, line in enumerate(file, start=1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
                     continue
                 try:
                     observation = parse_log_line(line)
                 except ParseError as exc:
-                    raise ParseError(f"{path}, line {number}: {exc}") from exc
+                    raise ParseError(f"{file_path}:{line_no}: {exc}") from exc
                 yield observation
         except (OSError, UnicodeDecodeError) as exc:
-            raise ParseError(f"cannot read log {path!r} after line {number}: {exc}") from exc
+            raise ParseError(f"cannot read log {file_path} after line {line_no}: {exc}") from exc
 
 
 def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
@@ -274,13 +328,14 @@ def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
     Returns:
         Index in `observations` -> reason for every spike.
     """
-    groups: dict[str, list[int]] = {}
+    groups: dict[str, list[tuple[int, float]]] = {}
     for index, obs in enumerate(observations):
         if obs.value is not None:
-            groups.setdefault(obs.sensor_id, []).append(index)
+            groups.setdefault(obs.sensor_id, []).append((index, obs.value))
     spikes: dict[int, str] = {}
-    for indexes in groups.values():
-        values = [observations[i].value for i in indexes]
+    for pairs in groups.values():
+        indexes = [index for index, _ in pairs]
+        values = [value for _, value in pairs]
         for pos, index in enumerate(indexes):
             near = values[max(0, pos - window): pos + window + 1]
             centre = statistics.median(near)
@@ -336,7 +391,10 @@ def clean_observations(
             rejected.append(f"{label}: value {obs.value} outside [{min_value}, {max_value}]")
             continue
         if obs.timestamp.utcoffset() != timedelta(0):
-            obs = dataclasses.replace(obs, timestamp=stamp)
+            try:
+                obs = dataclasses.replace(obs, timestamp=stamp)
+            except TypeError:
+                obs = Observation(stamp, obs.sensor_id, obs.value, obs.status)
         kept.append(obs)
     spikes = _find_spikes(kept, window, n_sigmas, min_deviation)
     for index in sorted(spikes):

@@ -21,7 +21,12 @@ from aquamonitor.domain import (
     Station,
     Basin,
     convert_units,
+    AlertEvent,
+    AlertLevel,
+    Threshold,
+    ThresholdError,
 )
+from tests.helpers import START as SERIES_START, make_series
 
 
 class TestSensors(unittest.TestCase):
@@ -168,6 +173,19 @@ class TestObservationIsFrozen(unittest.TestCase):
             "value=1.5, status='Approved')",
         )
 
+    def test_ordering_by_timestamp_and_sensor_id(self) -> None:
+        earlier = Observation(self.now, "L-02", 1.0)
+        later = Observation(self.now + timedelta(minutes=5), "L-01", 2.0)
+        same_time_first_sensor = Observation(self.now, "L-01", 3.0)
+
+        self.assertLess(earlier, later)
+        self.assertFalse(later < earlier)
+        self.assertFalse(earlier < Observation(self.now, "L-02", 9.9))
+        self.assertLess(same_time_first_sensor, earlier)
+        self.assertEqual(sorted([later, earlier, same_time_first_sensor]),
+                         [same_time_first_sensor, earlier, later])
+        with self.assertRaises(TypeError):
+            _ = earlier < "2026-12-11"  # type: ignore[operator]
 
 class TestSeries(unittest.TestCase):
 
@@ -309,6 +327,40 @@ class TestSeriesIterationAndDuplicates(unittest.TestCase):
         with self.assertRaises(MissingDataError):
             series.add_observation(Observation(self.data[-1].timestamp, "L-01", 9.0))
 
+    def test_repr_and_equality(self) -> None:
+        series = Series("L-01", self.data)
+        same = Series("L-01", list(self.data))
+        different_sensor = Series("L-02", [
+            Observation(obs.timestamp, "L-02", obs.value) for obs in self.data
+        ])
+        shorter = Series("L-01", self.data[:2])
+
+        self.assertEqual(repr(series), "Series(sensor_id='L-01', count=3)")
+        self.assertEqual(repr(Series("L-01")), "Series(sensor_id='L-01', count=0)")
+        self.assertEqual(series, same)
+        self.assertNotEqual(series, different_sensor)
+        self.assertNotEqual(series, shorter)
+        self.assertNotEqual(series, self.data)
+
+    def test_indexing_and_slicing(self) -> None:
+        series = Series("L-01", self.data)
+
+        self.assertEqual(series[0], self.data[0])
+        self.assertEqual(series[-1], self.data[-1])
+        with self.assertRaises(IndexError):
+            _ = series[10]
+
+        sliced = series[1:3]
+        self.assertIsInstance(sliced, Series)
+        self.assertEqual(sliced, Series("L-01", self.data[1:3]))
+        self.assertEqual(series[::2], Series("L-01", [self.data[0], self.data[2]]))
+
+        with self.assertRaises(MissingDataError):
+            _ = series[::-1]
+
+        for bad_index in (True, False, "0", 1.5):
+            with self.subTest(bad_index), self.assertRaises(TypeError):
+                _ = series[bad_index]  # type: ignore[index]
 
 class TestStation(unittest.TestCase):
 
@@ -541,6 +593,57 @@ class TestPeriod(unittest.TestCase):
 
     def test_period_lists_the_report_periods(self) -> None:
         self.assertEqual(get_args(Period), ("day", "week", "month"))
+
+
+class TestThreshold(unittest.TestCase):
+    """Week 6: the alarm model - AlertLevel, Threshold.evaluate and AlertEvent."""
+
+    def setUp(self) -> None:
+        self.threshold = Threshold(watch=2.0, warning=3.0, danger=4.0)
+
+    def test_level_of_each_value(self) -> None:
+        cases = [(None, AlertLevel.NORMAL), (1.99, AlertLevel.NORMAL), (2.0, AlertLevel.WATCH),
+                 (2.99, AlertLevel.WATCH), (3.0, AlertLevel.WARNING), (4.0, AlertLevel.DANGER),
+                 (100.0, AlertLevel.DANGER)]
+        for value, level in cases:
+            with self.subTest(value):
+                self.assertEqual(self.threshold.level_of(value), level)
+        self.assertLess(AlertLevel.WATCH, AlertLevel.DANGER)
+
+    def test_evaluate_groups_episodes_and_keeps_the_peak(self) -> None:
+        series = make_series([(0, 1.0), (5, 2.5), (10, None), (15, 2.8), (20, 3.5),
+                              (25, 4.2), (30, 3.9), (35, 1.0), (40, 2.0)])
+
+        events = self.threshold.evaluate(series)
+
+        minute = lambda m: SERIES_START + timedelta(minutes=m)  # noqa: E731
+        self.assertEqual(events, [
+            AlertEvent("S1", AlertLevel.WATCH, minute(5), minute(15), 2.8),  # the gap does not split it
+            AlertEvent("S1", AlertLevel.WARNING, minute(20), minute(20), 3.5),
+            AlertEvent("S1", AlertLevel.DANGER, minute(25), minute(25), 4.2),
+            AlertEvent("S1", AlertLevel.WARNING, minute(30), minute(30), 3.9),
+            AlertEvent("S1", AlertLevel.WATCH, minute(40), minute(40), 2.0),
+        ])
+
+    def test_calm_series_has_no_events(self) -> None:
+        self.assertEqual(self.threshold.evaluate(make_series([(0, 1.0), (5, None), (10, 1.5)])), [])
+        self.assertEqual(self.threshold.evaluate(Series("S1")), [])
+
+    def test_bad_limits_raise_threshold_error(self) -> None:
+        bad_limits = [(3.0, 2.0, 4.0), (2.0, 2.0, 4.0), (2.0, 3.0, 3.0), (True, 3.0, 4.0),
+                      ("2", 3.0, 4.0), (math.nan, 3.0, 4.0), (2.0, 3.0, math.inf)]
+        for limits in bad_limits:
+            with self.subTest(limits), self.assertRaises(ThresholdError):
+                Threshold(*limits)  # type: ignore[arg-type]
+        self.assertTrue(issubclass(ThresholdError, HydroError))
+
+    def test_threshold_is_a_frozen_value(self) -> None:
+        threshold = Threshold(2, 3, 4)
+
+        self.assertEqual(threshold, Threshold(2.0, 3.0, 4.0))
+        self.assertIsInstance(threshold.watch, float)
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            threshold.danger = 10.0  # type: ignore[misc]
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ When the code is merged, its owner moves the description into the section of tha
 * `SensorError(HydroError)` — invalid sensor, observation, unit or value (including a value outside the allowed range).
 * `CalibrationError(SensorError)` — invalid calibration offset.
 * `MissingDataError(HydroError)` — chronology violation in a `Series` (an earlier or a duplicate timestamp).
-* `ThresholdError(HydroError)` — value out of critical limits (not raised yet, planned for the threshold model).
+* `ThresholdError(HydroError)` — invalid alarm threshold: limits that are not finite numbers or do not grow.
 
 ### Units
 * Project units: water level in **meters** (`m`), precipitation in millimeters (`mm`), temperature in `degC`.
@@ -153,6 +153,7 @@ When the code is merged, its owner moves the description into the section of tha
     in a `set` or as `dict` keys. A field cannot be changed after creation (`dataclasses.FrozenInstanceError`); a
     changed copy is made with `dataclasses.replace`.
   * `is_missing() -> bool` — returns `True` if `value is None`.
+  * `obs1 < obs2` (`__lt__`) — orders observations chronologically by `timestamp` (and `sensor_id` on a tie), so `sorted(...)` orders readings in time.
 * **`Series(sensor_id: str, observations: list[Observation] | None = None)`**
   * `add_observation(obs: Observation)` — checks `sensor_id` and that time strictly increases
     (`MissingDataError` for an earlier or a duplicate timestamp).
@@ -161,6 +162,7 @@ When the code is merged, its owner moves the description into the section of tha
   * `get_valid_observations() -> list[Observation]` — returns observations without missing values.
   * `count_missing() -> int` — returns number of missing values.
   * `len(series)` and `for obs in series` — number of observations and iteration in chronological order.
+  * `series[i]`, `series[a:b]`, `series1 == series2` and `repr(series)` — indexing returns an `Observation`, slicing returns a new `Series` (raising `MissingDataError` if a negative step breaks chronology), and equality compares `sensor_id` and observations.
 * **`ForecastResult`** — a frozen dataclass (rule 9): `sensor_id: str`, `model: str`, `timestamps: list[datetime]`,
   `values: list[float]`, `lower: list[float] | None = None`, `upper: list[float] | None = None`,
   `metrics: dict[str, float] | None = None`.
@@ -169,6 +171,23 @@ When the code is merged, its owner moves the description into the section of tha
   * `lower` and `upper` are given together or not at all; `lower` greater than `upper` at any point is an error.
   * `metrics` maps names to numbers; NaN is allowed, because MAPE and R2 can be undefined. `None` means not evaluated.
   * Any invalid field raises `HydroError`, also in `dataclasses.replace`.
+
+### Alarm model (week 6, role A)
+* **`AlertLevel(IntEnum)`** — `NORMAL = 0`, `WATCH = 1`, `WARNING = 2`, `DANGER = 3`; the levels compare in this
+  order, so the highest level of several is `max(...)`.
+* **`Threshold(watch: float, warning: float, danger: float)`** — a frozen dataclass (rule 9): the levels from which
+  WATCH, WARNING and DANGER start, in the unit of the series (meters for water level). A value equal to a limit
+  already belongs to the higher level. Limits that are not finite numbers (`bool` is not a number) or do not grow
+  (`watch < warning < danger`) raise `ThresholdError`; numbers become `float`. The values for a gauge come from the
+  configuration (role E), `domain` has no defaults.
+  * `level_of(value: float | None) -> AlertLevel` — alert level of one value; a missing value is `NORMAL`.
+  * `evaluate(series: Series) -> list[AlertEvent]` — episodes of the series at WATCH or higher, in time order.
+    Consecutive known values at the same level form one event, a change of the level starts a new one; missing
+    values are skipped and do not split an event. A calm or empty series gives `[]`.
+* **`AlertEvent`** — a frozen dataclass: `sensor_id: str`, `level: AlertLevel`, `start: datetime`, `end: datetime`
+  (times of the first and the last observation of the episode), `peak: float` (the highest value in it).
+* The alarm panel of the window (role E) shows `threshold.level_of(...)` of the last value; `services.check_alerts`
+  (role E) returns `threshold.evaluate(series)`.
 
 ### Serialization
 * `SCHEMA_VERSION = 1`.
@@ -202,12 +221,13 @@ When the code is merged, its owner moves the description into the section of tha
 * `fetch_usgs_json(site, parameter=GAUGE_HEIGHT, period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
 * `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
-* `stream_observations(path: str) -> Iterator[Observation]` — a generator over a station log: reads the file line by line
-  (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every non-empty line in file order, so the
-  memory does not grow with the size of the file. The file is closed when the generator is exhausted or closed.
+* `stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]` — a generator over a station log: reads
+  the file line by line (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every line in file order,
+  unsorted, so the memory does not grow with the size of the file. Empty lines and `#` comments are skipped, as in
+  `read_observations`. The file is closed when the generator is exhausted or closed.
   Nothing happens until the first `next()`: a file that cannot be opened or read, text that is not UTF-8 and a line
-  that is not in the log format raise `ParseError` from `next()`, with the path and the line number; the observations
-  before a bad line have already been yielded. An empty file yields nothing.
+  that is not in the log format raise `ParseError` from `next()` (`<file>:<line number>: ...` for a bad line); the
+  observations before a bad line have already been yielded. An empty file yields nothing.
 * `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. An observation that is not in UTC is replaced by a UTC copy made with `dataclasses.replace`; the input observations are not changed. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
@@ -271,6 +291,19 @@ Added in week 4 (role C):
 * `generate_console_report(series: Series, period: Period = "day") -> str` — returns the summary table as text;
   it does not print (the CLI prints it). A `None` statistic is shown as `-`.
 
+Pandas pipeline (week 5, role D). DataFrames do not leave `analytics` and the notebook (rule 4 of section 0):
+* `series_to_frame(series: Series, column: str = "level") -> DataFrame` — one column of floats on a UTC time
+  index; a missing value is `NaN`; an empty series raises `ValueError`.
+* `resample_frame(frame, rule: str = "1h", how: str = "mean") -> DataFrame` — regular step (`"1h"`, `"1D"`);
+  `"mean"` for levels, `"sum"` for rain; a step without data is `NaN`; unknown `how` or `rule` raises `ValueError`.
+* `smooth(frame, window: str = "3h") -> DataFrame` — rolling mean over the last `window` of time.
+* `merge_level_and_rain(level: Series, rain: Series, rule: str = "1h") -> DataFrame` — columns `level` (mean) and
+  `rain` (sum) merged on one regular time index (outer join, no holes in the index).
+* `lag_correlation(level: Series, rain: Series, max_lag_hours: int = 48) -> dict[int, float]` — correlation of the
+  hourly level with the rain `lag` hours earlier for every lag 0..`max_lag_hours`; plain floats (`NaN` where it
+  cannot be computed), so other modules use it without pandas. A bad `max_lag_hours` raises `ValueError`.
+* The rain series needs hourly (or finer) data for the lags to mean hours; its source is chosen by role B.
+
 Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used):
 * `PLOT_STYLE: dict[str, Any]` and `styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Figure, Axes]`
   — the common look of every plot (size, grid, colours, axis labels).
@@ -281,6 +314,15 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   — PNG histogram of the known levels; `bins` that is not a positive integer or a series without values raises `ValueError`.
 * `format_metrics_table(metrics: dict[str, float], unit: str = "m") -> str` — console table of forecast quality:
   RMSE and MAE in `unit`, MAPE in percent, R2 without a unit, `NaN` shown as `-`.
+
+Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
+* `make_time_series_figure(series: Series, forecast: list[tuple[datetime, float]] | None = None, unit: str = "m")
+  -> Figure` — the same plot as `build_time_series_plot`, returned instead of saved; the lines are labelled
+  `"Observed"` and `"Forecast"`.
+* `make_level_histogram_figure(series: Series, bins: int = 20, unit: str = "m") -> Figure` — the same histogram as
+  `build_level_histogram`, returned instead of saved.
+* Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
+  keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
 
 ---
 
@@ -325,8 +367,24 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   * The number of rejected records is printed to stderr as `[CLEAN] Rejected N records`; details go to the log.
 * Exit codes: `0` success; `1` — `HydroError`, `ValueError` or `OSError` (message `Error: ...` on stderr, no traceback)
   or no command given (help is printed); `2` — invalid arguments (argparse).
-* Installation: `pip install -e .` provides the `aquamonitor` command; `python -m aquamonitor` runs the same `main()`.
+* Installation: `pip install -e .` provides the `aquamonitor` command and the `aquamonitor-gui` window;
+  `python -m aquamonitor` with arguments runs the CLI, without arguments it opens the window.
 * `run_tests.py` (repository root) runs all tests without installing the package; exit code 0 or 1.
+
+Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
+* `MainWindow(root, config: AppConfig)` — the view: station (list of `STATIONS` or any USGS site number),
+  dates "From" / "To", horizon slider 1–48 h, buttons "Load" and "Forecast", a status line and a text field
+  with the result. Errors are shown with `messagebox`; it has no logic of its own.
+* `MainPresenter(view, run_in_background=run_now, api=services, data_dir=None)` — `on_load()` checks the input,
+  downloads the period with `services.fetch_to_file` in a background thread and loads it with
+  `services.load_series`; `on_forecast()` calls `services.run_forecast` and shows `describe_forecast`.
+  `HydroError`, `ValueError` and `OSError` are shown as messages, the window keeps working. It does not
+  import tkinter, so tests use a fake view.
+* `parse_inputs(site, start, end, horizon, today=None) -> tuple[str, str, float]` — site number (8–15 digits),
+  USGS period `"YYYY-MM-DD/YYYY-MM-DD"` and horizon; a bad value raises `ValueError` with a message for the user
+  (start not before end, end in the future, more than 366 days, horizon outside 1–48 h).
+* `thread_runner(root)` runs the download in a thread and returns its result to the window through
+  `root.after`. The plot in the window and the alarm panel come in the next weeks.
 
 Planned (week 3, role E):
 * `@retry(n)` for network errors in `fetch`, `@cached`; `level_range` for `LevelGauge` read from the configuration.

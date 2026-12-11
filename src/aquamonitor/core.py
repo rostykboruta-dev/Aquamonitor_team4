@@ -2,7 +2,6 @@ import math
 from bisect import bisect_left
 from collections.abc import Callable
 from datetime import datetime, timedelta
-from statistics import median
 
 from aquamonitor.domain import MissingDataError, Observation, Series
 
@@ -152,6 +151,16 @@ def _gap_context(series: Series) -> tuple[list[float | None], list[float], list[
     return values, times, known
 
 
+def _value_at(values: list[float | None], i: int) -> float:
+    """Return values[i] for an index of a known value (from _gap_context).
+
+    The assert never fails at run time; it tells the type checker that the value is a float.
+    """
+    value = values[i]
+    assert value is not None, "index of a missing value"
+    return value
+
+
 def _check_gap(seconds: float, limit: float | None) -> None:
     """Raise MissingDataError if a gap is longer than the limit in seconds."""
     if limit is not None and seconds > limit:
@@ -190,13 +199,14 @@ def linear_interpolate(series: Series, max_gap: timedelta | None = None) -> list
         if k == 0 or k == len(known):
             edge = known[min(k, len(known) - 1)]
             _check_gap(abs(times[edge] - times[i]), limit)
-            result.append(values[edge])
+            result.append(_value_at(values, edge))
             continue
         left, right = known[k - 1], known[k]
         span = times[right] - times[left]
         _check_gap(span, limit)
         share = (times[i] - times[left]) / span if span else 0.0
-        result.append(values[left] + (values[right] - values[left]) * share)
+        low, high = _value_at(values, left), _value_at(values, right)
+        result.append(low + (high - low) * share)
     return result
 
 
@@ -215,7 +225,7 @@ def nearest_interpolate(series: Series) -> list[float]:
         if value is None:
             k = bisect_left(known, i)
             neighbours = known[max(k - 1, 0): k + 1]
-            value = values[min(neighbours, key=lambda j: abs(times[j] - times[i]))]
+            value = _value_at(values, min(neighbours, key=lambda j: abs(times[j] - times[i])))
         result.append(value)
     return result
 
@@ -258,7 +268,8 @@ def interpolation_error(series: Series, method: str = "linear", every: int = 5) 
     ])
     restored = INTERPOLATORS[method](damaged)
     points = sorted(hidden)
-    return calculate_metrics([values[i] for i in points], [restored[i] for i in points])["MAE"]
+    truth = [_value_at(values, i) for i in points]
+    return calculate_metrics(truth, [restored[i] for i in points])["MAE"]
 
 
 # --- Forecasting ---
@@ -307,7 +318,10 @@ def _median_step(timestamps: list[datetime]) -> timedelta:
     """
     if len(timestamps) < 2:
         raise ValueError("at least two timestamps are needed to know the step.")
-    step = median(b - a for a, b in zip(timestamps, timestamps[1:]))
+    # statistics.median works with timedelta, but its type hints accept only numbers.
+    steps = sorted(b - a for a, b in zip(timestamps, timestamps[1:]))
+    mid = len(steps) // 2
+    step = steps[mid] if len(steps) % 2 else (steps[mid - 1] + steps[mid]) / 2
     if step <= timedelta(0):
         raise ValueError("timestamps must increase.")
     return step

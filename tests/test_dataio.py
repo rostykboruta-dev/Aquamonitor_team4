@@ -6,19 +6,22 @@ import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import MagicMock, patch
 
 from aquamonitor.dataio import (
     ParseError,
     build_usgs_url,
-    fetch_usgs_json,
-    parse_usgs_json,
-    parse_log_line,
-    stream_observations,
     clean_observations,
+    fetch_usgs_json,
+    parse_log_line,
+    parse_usgs_json,
+    read_observations,
+    stream_observations,
 )
-from aquamonitor.domain import HydroError, Series, Observation
+from aquamonitor.domain import HydroError, Observation, Series
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = Path(__file__).parent / "data" / "usgs_sample.json"
 NEXT = "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items?cursor=abc"
 
@@ -233,6 +236,107 @@ class TestParseLogLine(unittest.TestCase):
         self.assertEqual(obs.status, "Provisional")
 
 
+class TestReadObservations(unittest.TestCase):
+    """Week 4: read_observations(path) for .json and .log files."""
+
+    def test_reads_json_file_sorted_by_sensor_and_time(self) -> None:
+        payload = {"features": [
+            feature("2026-10-18T12:10:00+00:00", "2.0", site="USGS-01646500"),
+            feature("2026-10-18T12:00:00+00:00", "1.0", site="USGS-01646500"),
+        ]}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "observations.JSON"
+            path.write_text(json.dumps(payload), encoding="utf-8")
+
+            result = read_observations(path)
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0].sensor_id, "USGS-01646500-00065")
+        self.assertEqual(result[0].timestamp, datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc))
+        self.assertEqual(result[1].timestamp, datetime(2026, 10, 18, 12, 10, tzinfo=timezone.utc))
+
+    def test_reads_log_file_skips_blanks_and_comments_and_sorts(self) -> None:
+        content = (
+            "# Station log sample\n"
+            "\n"
+            "2026-10-18 12:15:00 | 01646500 | 3.80 | A\n"
+            "   # inline comment line\n"
+            "2026-10-18 12:00:00 | 01646500 | 3.72 | P\n"
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "station.LOG"
+            path.write_text(content, encoding="utf-8")
+
+            result = read_observations(path)
+
+        self.assertEqual(len(result), 2)
+        self.assertEqual([o.sensor_id for o in result],
+                         ["USGS-01646500-00065", "USGS-01646500-00065"])
+        self.assertEqual([o.timestamp for o in result], [
+            datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc),
+            datetime(2026, 10, 18, 12, 15, tzinfo=timezone.utc),
+        ])
+        self.assertEqual([o.status for o in result], ["Provisional", "Approved"])
+
+    def test_log_error_includes_path_and_line_number(self) -> None:
+        content = (
+            "# header\n"
+            "2026-10-18 12:00:00 | 01646500 | 3.72 | A\n"
+            "bad log line here\n"
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bad.log"
+            path.write_text(content, encoding="utf-8")
+
+            with self.assertRaises(ParseError) as ctx:
+                read_observations(path)
+
+        msg = str(ctx.exception)
+        self.assertIn(str(path), msg)
+        self.assertIn("3", msg)
+
+    def test_unsupported_extension_raises_parse_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.csv"
+            path.write_text("a,b\n1,2\n", encoding="utf-8")
+
+            with self.assertRaises(ParseError):
+                read_observations(path)
+
+    def test_empty_or_comments_only_or_invalid_utf8_raises_parse_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.log"
+            empty.write_bytes(b"")
+            with self.assertRaises(ParseError):
+                read_observations(empty)
+
+            comments_only = Path(tmp) / "comments.log"
+            comments_only.write_text("# only comments\n\n", encoding="utf-8")
+            with self.assertRaises(ParseError):
+                read_observations(comments_only)
+
+            bad_utf8 = Path(tmp) / "broken.json"
+            bad_utf8.write_bytes(b"\xff\xfe\xfd")
+            with self.assertRaises(ParseError):
+                read_observations(bad_utf8)
+
+    def test_missing_file_raises_os_error(self) -> None:
+        with TemporaryDirectory() as tmp:
+            with self.assertRaises(OSError):
+                read_observations(Path(tmp) / "missing.json")
+
+    def test_repo_data_samples_if_present(self) -> None:
+        data_dir = REPO_ROOT / "data"
+        if not data_dir.exists():
+            self.skipTest("data/ directory not present yet")
+        samples = [p for p in data_dir.iterdir() if p.is_file() and p.suffix.lower() in {".json", ".log"}]
+        self.assertGreater(len(samples), 0)
+        for sample in samples:
+            with self.subTest(sample.name):
+                obs = read_observations(sample)
+                self.assertGreater(len(obs), 0)
+
+
 class TestStreamObservations(unittest.TestCase):
 
     LINES = ["2026-10-18 12:00:00 | 01646500 | 3.72 | A",
@@ -290,8 +394,22 @@ class TestStreamObservations(unittest.TestCase):
         self.assertEqual(next(stream).value, 3.72)
         with self.assertRaises(ParseError) as ctx:
             next(stream)
-        self.assertIn("line 3", str(ctx.exception))
+        self.assertIn("station.log:3:", str(ctx.exception))
         self.assertIn("garbage", str(ctx.exception))
+
+    def test_comment_lines_are_skipped(self) -> None:
+        text = "\n".join(["# station 01646500", self.LINES[0], "  # checked", self.LINES[1]])
+
+        self.assertEqual(list(stream_observations(self.write(text.encode("utf-8")))),
+                         [parse_log_line(line) for line in self.LINES[:2]])
+
+    def test_gives_the_observations_of_read_observations(self) -> None:
+        text = "\n".join(["# log", self.LINES[2], "", self.LINES[0], self.LINES[1]])
+        path = Path(self.write(text.encode("utf-8")))
+
+        streamed = list(stream_observations(path))
+        self.assertEqual(sorted(streamed), read_observations(path))
+        self.assertEqual([obs.value for obs in streamed], [3.80, 3.72, None])
 
     def test_missing_file_raises_parse_error_on_first_next(self) -> None:
         stream = stream_observations(os.path.join(self.tmp.name, "absent.log"))
