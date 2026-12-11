@@ -48,6 +48,18 @@ aquamonitor forecast --input data.json --horizon 12 --plot forecast.png
 Без інтернету можна взяти зразок з репозиторію: `--input tests/data/usgs_sample.json`.
 Помилки (немає файлу, зіпсований JSON, неправильний горизонт) дають повідомлення `Error: ...` і код 1. Журнал — `aquamonitor.log`.
 
+
+## Архітектура
+
+Пакет побудований за шарами з односпрямованими залежностями зверху вниз (перевіряється тестами через `ast`):
+
+- **presentation** (`cli.py`, у спринті 2 також `ui.py` та `notebooks/report.ipynb`) — розбір аргументів CLI, вивід у консоль та збереження графіків;
+- **application** (`services.py`) — наскрізні сценарії (`load_series`, `fetch_to_file`, `run_forecast`, `build_report`), спільні для CLI, GUI та Jupyter-звіту;
+- **logic** (`dataio.py`, `core.py`, `analytics.py`) — завантаження й очищення даних, інтерполяція, прогноз і агрегації;
+- **model** (`domain.py`) — сутності предметної області (`Observation`, `Series`, `Sensor`, `ForecastResult`) та ієрархія винятків `HydroError`;
+- **cross-cutting** (`infra.py`) — конфігурація `AppConfig`, логування й декоратори `@log_call`, `@timed` (не імпортує жодного модуля пакета).
+
+
 ## Структура
 
 ```

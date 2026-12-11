@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from aquamonitor.cli import load_config, main
+from aquamonitor.cli import main
 
 
 SAMPLE = Path(__file__).parent / "data" / "usgs_sample.json"
@@ -20,62 +20,6 @@ class TestCLI(unittest.TestCase):
         patcher = patch("aquamonitor.cli.setup_logging")
         patcher.start()
         self.addCleanup(patcher.stop)
-
-    def test_load_config_json(self) -> None:
-        """Test loading configuration from a JSON file"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            config_path = os.path.join(tmp_dir, "config.json")
-            with open(config_path, "w", encoding="utf-8") as f:
-                json.dump({"setting": "enabled"}, f)
-
-            data = load_config(config_path)
-            self.assertEqual(data, {"setting": "enabled"})
-
-    def test_load_config_ini(self) -> None:
-        """Test loading the [aquamonitor] section of an INI file as a flat dict"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            config_path = os.path.join(tmp_dir, "config.ini")
-            with open(config_path, "w", encoding="utf-8") as f:
-                f.write("[aquamonitor]\nkey = value\n")
-
-            data = load_config(config_path)
-            self.assertEqual(data, {"key": "value"})
-
-    def test_load_config_ini_without_section(self) -> None:
-        """Test returning empty dict when an INI file has no [aquamonitor] section"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            config_path = os.path.join(tmp_dir, "config.ini")
-            with open(config_path, "w", encoding="utf-8") as f:
-                f.write("[other]\nkey = value\n")
-
-            self.assertEqual(load_config(config_path), {})
-
-    def test_load_config_file_not_found(self) -> None:
-        """Test returning empty dict when config file does not exist"""
-        data = load_config("non_existent_config.json")
-        self.assertEqual(data, {})
-
-    def test_load_config_unsupported_extension(self) -> None:
-        """Test raising ValueError for unsupported file extensions"""
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            config_path = os.path.join(tmp_dir, "config.txt")
-            with open(config_path, "w", encoding="utf-8") as f:
-                f.write("content")
-
-            with self.assertRaises(ValueError):
-                load_config(config_path)
-
-    def test_load_config_invalid_content(self) -> None:
-        """Test raising ValueError for a JSON array, broken JSON and broken INI"""
-        cases = {"list.json": "[1, 2]", "broken.json": "{oops", "broken.ini": "no section header"}
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            for name, text in cases.items():
-                config_path = os.path.join(tmp_dir, name)
-                with open(config_path, "w", encoding="utf-8") as f:
-                    f.write(text)
-
-                with self.subTest(name), self.assertRaises(ValueError):
-                    load_config(config_path)
 
     def test_cli_fetch_requires_site_and_out(self) -> None:
         """Test that 'fetch' without --site and --out is rejected by the parser"""
@@ -146,6 +90,58 @@ class TestCLI(unittest.TestCase):
         image = os.path.join("no_such_folder", "x.png")
         with self.assertRaises(SystemExit) as ctx:
             self.run_main("report", "--input", str(SAMPLE), "--plot", image)
+
+        self.assertEqual(ctx.exception.code, 1)
+
+
+class TestCLIConfig(unittest.TestCase):
+    """The settings of the configuration file reach the commands; an argument wins."""
+
+    def setUp(self) -> None:
+        patcher = patch("aquamonitor.cli.setup_logging")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def config(self, settings: dict) -> str:
+        path = os.path.join(self.tmp.name, "config.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(settings, f)
+        return path
+
+    def run_main(self, *args: str) -> str:
+        with (
+            patch("sys.argv", ["aquamonitor", *args]),
+            patch("sys.stdout", new_callable=io.StringIO) as out,
+            patch("sys.stderr", new_callable=io.StringIO),
+        ):
+            main()
+        return out.getvalue()
+
+    def test_horizon_comes_from_the_configuration(self) -> None:
+        path = self.config({"horizon": 1})
+        printed = self.run_main("--config", path, "forecast", "--input", str(SAMPLE))
+
+        self.assertIn("Quality on the last 1.0 h held out (12 points)", printed)
+
+    def test_argument_wins_over_the_configuration(self) -> None:
+        path = self.config({"horizon": 1})
+        printed = self.run_main("--config", path, "forecast", "--input", str(SAMPLE),
+                                "--horizon", "2")
+
+        self.assertIn("Quality on the last 2.0 h held out (24 points)", printed)
+
+    def test_group_by_comes_from_the_configuration(self) -> None:
+        path = self.config({"group_by": "week"})
+        printed = self.run_main("--config", path, "report", "--input", str(SAMPLE))
+
+        self.assertIn("(WEEK)", printed)
+
+    def test_invalid_setting_exits_with_code_1(self) -> None:
+        path = self.config({"horizon": -3})
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_main("--config", path, "forecast", "--input", str(SAMPLE))
 
         self.assertEqual(ctx.exception.code, 1)
 

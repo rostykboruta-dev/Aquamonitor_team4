@@ -185,9 +185,24 @@ class TestParseLogLine(unittest.TestCase):
     def test_normal_line(self) -> None:
         obs = parse_log_line("2026-10-18 12:00:00 | 01646500 | 3.72 | A")
 
-        self.assertEqual(obs.sensor_id, "01646500")
+        self.assertEqual(obs.sensor_id, "USGS-01646500-00065")
         self.assertEqual(obs.value, 3.72)
         self.assertEqual(obs.timestamp, datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc))
+
+    def test_full_site_id_is_not_prefixed_twice(self) -> None:
+        obs = parse_log_line("2026-10-18 12:00:00 | USGS-01646500 | 3.72 | A")
+
+        self.assertEqual(obs.sensor_id, "USGS-01646500-00065")
+
+    def test_full_sensor_id_is_not_repeated(self) -> None:
+        obs = parse_log_line("2026-10-18 12:00:00 | USGS-01646500-00065 | 3.72 | A")
+
+        self.assertEqual(obs.sensor_id, "USGS-01646500-00065")
+
+    def test_lowercase_site_matches_json_sensor_id(self) -> None:
+        obs = parse_log_line("2026-10-18 12:00:00 | usgs-01646500 | 3.72 | A")
+
+        self.assertEqual(obs.sensor_id, "USGS-01646500-00065")
 
     def test_missing_value_and_offset(self) -> None:
         obs = parse_log_line("2026-10-18T12:00+03:00 | 01646500 | -- | P")

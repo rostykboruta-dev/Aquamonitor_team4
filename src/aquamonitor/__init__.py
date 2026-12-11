@@ -13,6 +13,8 @@ from .domain import (
     # Data and series
     Observation,
     Series,
+    # Forecasts
+    ForecastResult,
     # Stations
     Station,
     Basin,
@@ -35,6 +37,8 @@ __all__ = [
     # Data and series
     "Observation",
     "Series",
+    # Forecasts
+    "ForecastResult",
     # Stations
     "Station",
     "Basin",

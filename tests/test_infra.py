@@ -1,10 +1,13 @@
+import dataclasses
+import json
 import logging
+import math
 import os
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from aquamonitor.infra import log_call, setup_logging, timed
+from aquamonitor.infra import AppConfig, load_config, log_call, setup_logging, timed
 
 LOGGER = "aquamonitor"
 
@@ -163,6 +166,106 @@ class TestSetupLogging(unittest.TestCase):
 
         self.assertEqual(len(logging.getLogger().handlers), 1)
         self.assertNotIn("only in other", self._read_log())
+
+
+class TestAppConfig(unittest.TestCase):
+
+    def test_defaults_live_in_one_place(self) -> None:
+        config = AppConfig()
+
+        self.assertEqual((config.period, config.group_by, config.horizon), ("P7D", "day", 12.0))
+
+    def test_is_frozen_and_changed_with_replace(self) -> None:
+        config = AppConfig()
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            setattr(config, "horizon", 6.0)
+
+        changed = dataclasses.replace(config, horizon=6)
+
+        self.assertEqual(changed.horizon, 6.0)
+        self.assertIsInstance(changed.horizon, float)
+        self.assertEqual(config.horizon, 12.0)
+
+    def test_invalid_values_raise_value_error(self) -> None:
+        bad = [{"horizon": 0}, {"horizon": -1.5}, {"horizon": True}, {"horizon": "6"},
+               {"horizon": math.nan}, {"horizon": math.inf}, {"period": ""},
+               {"period": 7}, {"group_by": "  "}, {"group_by": None}]
+        for kwargs in bad:
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                AppConfig(**kwargs)  # type: ignore[arg-type]
+
+
+class TestLoadConfig(unittest.TestCase):
+    """load_config moved here from cli.py; every file type gives an AppConfig."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, name: str, text: str) -> str:
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_json_settings_override_defaults(self) -> None:
+        path = self.write("config.json", json.dumps({"group_by": "week", "horizon": 6}))
+
+        self.assertEqual(load_config(path), AppConfig(group_by="week", horizon=6.0))
+
+    def test_ini_strings_are_converted_to_field_types(self) -> None:
+        path = self.write("config.ini",
+                          "[aquamonitor]\nperiod = P2D\ngroup_by = month\nhorizon = 0.5\n")
+        config = load_config(path)
+
+        self.assertEqual(config, AppConfig(period="P2D", group_by="month", horizon=0.5))
+        self.assertIsInstance(config.horizon, float)
+
+    def test_missing_file_gives_defaults_and_a_warning(self) -> None:
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            config = load_config(os.path.join(self.tmp.name, "absent.json"))
+
+        self.assertEqual(config, AppConfig())
+        self.assertIn("not found", logs.output[0])
+
+    def test_ini_without_section_gives_defaults_and_a_warning(self) -> None:
+        path = self.write("config.ini", "[other]\nhorizon = 3\n")
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            config = load_config(path)
+
+        self.assertEqual(config, AppConfig())
+        self.assertIn("No [aquamonitor] section", logs.output[0])
+
+    def test_unknown_keys_are_logged_and_ignored(self) -> None:
+        path = self.write("config.json", json.dumps({"horizon": 3, "colour": "red"}))
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            config = load_config(path)
+
+        self.assertEqual(config, AppConfig(horizon=3.0))
+        self.assertIn("'colour'", logs.output[0])
+
+    def test_unsupported_extension_raises_value_error(self) -> None:
+        path = self.write("config.txt", "content")
+        with self.assertRaises(ValueError):
+            load_config(path)
+
+    def test_broken_files_raise_value_error(self) -> None:
+        cases = {"list.json": "[1, 2]", "broken.json": "{oops", "broken.ini": "no section header"}
+        for name, text in cases.items():
+            path = self.write(name, text)
+            with self.subTest(name), self.assertRaises(ValueError):
+                load_config(path)
+
+    def test_bad_horizon_raises_value_error(self) -> None:
+        cases = {"zero.json": '{"horizon": 0}', "negative.json": '{"horizon": -2}',
+                 "bool.json": '{"horizon": true}', "text.json": '{"horizon": "soon"}',
+                 "nan.ini": "[aquamonitor]\nhorizon = nan\n",
+                 "words.ini": "[aquamonitor]\nhorizon = twelve\n",
+                 "negative.ini": "[aquamonitor]\nhorizon = -1\n"}
+        for name, text in cases.items():
+            path = self.write(name, text)
+            with self.subTest(name), self.assertRaises(ValueError):
+                load_config(path)
 
 
 if __name__ == "__main__":
