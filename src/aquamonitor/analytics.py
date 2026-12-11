@@ -1,4 +1,6 @@
 import math
+
+import pandas as pd
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
@@ -215,3 +217,78 @@ def format_metrics_table(metrics: dict[str, float], unit: str = "m") -> str:
         shown = "-" if math.isnan(value) else f"{value:.4f}"
         lines.append(f"{name:<8} | {shown:>10} {units.get(name, '')}".rstrip())
     return "\n".join(lines)
+
+
+# --- Pandas pipeline (week 5) ---
+# DataFrames stay inside this module and the notebook (rule 4 of the spec); the other modules
+# get plain values, e.g. lag_correlation returns a dict.
+
+def series_to_frame(series: Series, column: str = "level") -> pd.DataFrame:
+    """Return the series as a DataFrame with a UTC time index; a missing value is NaN.
+
+    Raises:
+        ValueError: If the series is empty.
+    """
+    observations = list(series)
+    if not observations:
+        raise ValueError("series is empty.")
+    index = pd.DatetimeIndex(pd.to_datetime([obs.timestamp for obs in observations], utc=True),
+                             name="time")
+    values = [math.nan if obs.value is None else obs.value for obs in observations]
+    return pd.DataFrame({column: values}, index=index, dtype=float)
+
+
+def resample_frame(frame: pd.DataFrame, rule: str = "1h", how: str = "mean") -> pd.DataFrame:
+    """Bring the data to a regular step: "1h" for hours, "1D" for days.
+
+    Args:
+        frame: Data with a time index (from series_to_frame).
+        rule: pandas step, e.g. "1h", "1D".
+        how: "mean" for levels, "sum" for rain; a step without any data stays NaN.
+
+    Raises:
+        ValueError: If how or rule is unknown.
+    """
+    resampled = frame.resample(rule)
+    if how == "mean":
+        return resampled.mean()
+    if how == "sum":
+        return resampled.sum(min_count=1)
+    raise ValueError("how must be 'mean' or 'sum'.")
+
+
+def smooth(frame: pd.DataFrame, window: str = "3h") -> pd.DataFrame:
+    """Rolling mean over the last `window` of time (missing values are skipped)."""
+    return frame.rolling(window, min_periods=1).mean()
+
+
+def merge_level_and_rain(level: Series, rain: Series, rule: str = "1h") -> pd.DataFrame:
+    """Put the level (mean per step) and the rain (sum per step) on one regular time index.
+
+    The join is outer, so the index has no holes and shifting a column by n rows means
+    n steps of time; a step without data of one kind is NaN in its column.
+
+    Raises:
+        ValueError: If a series is empty or the rule is unknown.
+    """
+    levels = resample_frame(series_to_frame(level, "level"), rule, "mean")
+    rains = resample_frame(series_to_frame(rain, "rain"), rule, "sum")
+    table = pd.merge(levels, rains, left_index=True, right_index=True, how="outer")
+    return table.asfreq(rule)
+
+
+def lag_correlation(level: Series, rain: Series, max_lag_hours: int = 48) -> dict[int, float]:
+    """Correlation of the hourly level with the rain `lag` hours earlier, for lags 0..max_lag_hours.
+
+    The lag with the highest correlation shows how many hours the river needs to react to
+    rain. The values are plain floats (NaN where the correlation cannot be computed), so the
+    window and the report can use them without pandas.
+
+    Raises:
+        ValueError: If max_lag_hours is not a non-negative integer or a series is empty.
+    """
+    if not isinstance(max_lag_hours, int) or isinstance(max_lag_hours, bool) or max_lag_hours < 0:
+        raise ValueError("max_lag_hours must be a non-negative integer.")
+    table = merge_level_and_rain(level, rain, "1h")
+    return {lag: float(table["level"].corr(table["rain"].shift(lag)))
+            for lag in range(max_lag_hours + 1)}

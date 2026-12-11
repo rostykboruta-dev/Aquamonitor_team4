@@ -267,6 +267,19 @@ Added in week 4 (role C):
 * `generate_console_report(series: Series, period: Period = "day") -> str` — returns the summary table as text;
   it does not print (the CLI prints it). A `None` statistic is shown as `-`.
 
+Pandas pipeline (week 5, role D). DataFrames do not leave `analytics` and the notebook (rule 4 of section 0):
+* `series_to_frame(series: Series, column: str = "level") -> DataFrame` — one column of floats on a UTC time
+  index; a missing value is `NaN`; an empty series raises `ValueError`.
+* `resample_frame(frame, rule: str = "1h", how: str = "mean") -> DataFrame` — regular step (`"1h"`, `"1D"`);
+  `"mean"` for levels, `"sum"` for rain; a step without data is `NaN`; unknown `how` or `rule` raises `ValueError`.
+* `smooth(frame, window: str = "3h") -> DataFrame` — rolling mean over the last `window` of time.
+* `merge_level_and_rain(level: Series, rain: Series, rule: str = "1h") -> DataFrame` — columns `level` (mean) and
+  `rain` (sum) merged on one regular time index (outer join, no holes in the index).
+* `lag_correlation(level: Series, rain: Series, max_lag_hours: int = 48) -> dict[int, float]` — correlation of the
+  hourly level with the rain `lag` hours earlier for every lag 0..`max_lag_hours`; plain floats (`NaN` where it
+  cannot be computed), so other modules use it without pandas. A bad `max_lag_hours` raises `ValueError`.
+* The rain series needs hourly (or finer) data for the lags to mean hours; its source is chosen by role B.
+
 Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used):
 * `PLOT_STYLE: dict[str, Any]` and `styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Figure, Axes]`
   — the common look of every plot (size, grid, colours, axis labels).
