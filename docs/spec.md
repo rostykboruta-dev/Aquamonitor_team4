@@ -328,6 +328,10 @@ Added in week 5 (role C):
   compare them with a tolerance (`math.isclose`, `assertAlmostEqual`) and not with `==`.
 * `moving_average_pure`, `moving_median_pure` and `moving_std_pure` — the pure Python versions, kept as the
   reference for tests and benchmarks; the other modules call the NumPy ones.
+* `benchmark_rolling(sizes=(1000, 10000, 100000, 1000000), window=10, repeats=1, seed=0)`
+  returns rows with `size`, `window`, `statistic`, `python_seconds`, `numpy_seconds` and `speedup`.
+  It measures the best duration across repetitions on identical seeded inputs, excluding data generation.
+  Invalid sizes, window or repeats raise `ValueError`. Timings depend on the machine.
 * The input is validated by `_validate` with C-level calls for a plain list of `int` / `float`; the errors and their
   messages are the same as before. Long series are processed in blocks of about 32 MB (`_BLOCK_ELEMENTS`).
 * Speed-up on 10^3-10^6 points (`bench_rolling.py`, window 10 and 100): average 5-16x, median 3.5-15x,
