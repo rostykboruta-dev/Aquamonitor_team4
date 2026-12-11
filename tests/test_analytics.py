@@ -31,7 +31,7 @@ from aquamonitor.analytics import (
     make_time_series_figure,
     styled_figure,
 )
-from aquamonitor.domain import Observation, Series
+from aquamonitor.domain import ForecastResult, Observation, Series
 from matplotlib.figure import Figure
 
 
@@ -153,6 +153,46 @@ class TestPlots(unittest.TestCase):
         ax = fig.axes[0]
         self.assertIn("S1", ax.get_title())
         self.assertEqual([line.get_label() for line in ax.get_lines()], ["Observed", "Forecast"])
+
+    def test_forecast_result_draws_band_between_its_bounds(self) -> None:
+        result = ForecastResult(
+            sensor_id=self.series.sensor_id,
+            model="naive",
+            timestamps=[moment for moment, _ in self.forecast],
+            values=[value for _, value in self.forecast],
+            lower=[1.25, 1.5, 1.5, 1.25],
+            upper=[2.0, 2.25, 2.25, 2.0],
+        )
+
+        ax = make_time_series_figure(self.series, forecast=result).axes[0]
+
+        band, = ax.collections
+        self.assertEqual(band.get_label(), "Confidence band")
+        _, labels = ax.get_legend_handles_labels()
+        self.assertEqual(labels, ["Observed", "Forecast", "Confidence band"])
+        heights = band.get_paths()[0].vertices[:, 1]
+        self.assertEqual(set(heights), {1.25, 1.5, 2.0, 2.25})
+
+    def test_forecast_result_without_bounds_draws_only_lines(self) -> None:
+        moment, value = self.forecast[0]
+        result = ForecastResult(
+            sensor_id=self.series.sensor_id,
+            model="naive",
+            timestamps=[moment],
+            values=[value],
+        )
+
+        ax = make_time_series_figure(self.series, forecast=result).axes[0]
+
+        self.assertEqual([line.get_label() for line in ax.get_lines()], ["Observed", "Forecast"])
+        self.assertEqual(len(ax.collections), 0)
+
+    def test_forecast_point_pairs_do_not_draw_a_band(self) -> None:
+        ax = make_time_series_figure(self.series, forecast=self.forecast).axes[0]
+
+        forecast_line = ax.get_lines()[1]
+        self.assertEqual(list(forecast_line.get_ydata()), [value for _, value in self.forecast])
+        self.assertEqual(len(ax.collections), 0)
 
     def test_time_series_figure_without_forecast_and_with_a_gap(self) -> None:
         ax = make_time_series_figure(self.series, unit="ft").axes[0]
