@@ -231,6 +231,24 @@ When the code is merged, its owner moves the description into the section of tha
 * `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. An observation that is not in UTC is replaced by a UTC copy made with `dataclasses.replace`; the input observations are not changed. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
+Added in week 7 (role B):
+* `generate_synthetic_observations(start, count=672, step_minutes=15, sensor_id="SYN-0001-00065", base=1.5,
+  daily_amplitude=0.2, trend_per_day=0.01, noise=0.02, missing_share=0.02, outlier_share=0.005, seed=None)
+  -> list[Observation]` — a water level series in meters (base + trend + daily cycle + noise) as a backup source
+  when USGS is not available. A `missing_share` of the values are gaps (`None`) and an `outlier_share` are 1 m above
+  or below, so cleaning and gap filling can be shown on it; status is `"Synthetic"`; the same `seed` gives the same
+  series. A `start` without a time zone, a non-positive `count` or `step_minutes`, a negative `noise` or a share
+  outside [0, 1) raise `ValueError`.
+* `export_csv(observations, path, encoding="utf-8", delimiter=",", decimals=3) -> int` — columns `time` (ISO, UTC),
+  `sensor_id`, `value` (`decimals` digits; a gap is an empty cell), `status`; returns the number of rows.
+* `export_forecast_csv(result: ForecastResult, path, encoding="utf-8", delimiter=",", decimals=3) -> int` — columns
+  `time`, `value` and, when the forecast has a band, `lower`, `upper`.
+* `export_json(observations, path, encoding="utf-8", indent=2) -> int` — `{"schema_version": 1, "observations":
+  [Observation.to_dict(), ...]}`, so `Observation.from_dict` reads every item back; non-Latin text is not escaped.
+* For all exports an unknown encoding, a delimiter that is not one character or negative `decimals` raise
+  `ValueError`; a text that the encoding cannot write raises `UnicodeEncodeError`; a file that cannot be written
+  raises `OSError`.
+
 
 ---
 

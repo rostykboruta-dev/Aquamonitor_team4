@@ -13,13 +13,17 @@ from aquamonitor.dataio import (
     ParseError,
     build_usgs_url,
     clean_observations,
+    export_csv,
+    export_forecast_csv,
+    export_json,
     fetch_usgs_json,
+    generate_synthetic_observations,
     parse_log_line,
     parse_usgs_json,
     read_observations,
     stream_observations,
 )
-from aquamonitor.domain import HydroError, Observation, Series
+from aquamonitor.domain import ForecastResult, HydroError, Observation, Series
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE = Path(__file__).parent / "data" / "usgs_sample.json"
@@ -539,6 +543,105 @@ class TestSpikes(unittest.TestCase):
         for kwargs in ({"window": 0}, {"n_sigmas": 0}, {"min_deviation": -1.0}):
             with self.subTest(kwargs), self.assertRaises(ValueError):
                 clean_observations([], **kwargs)
+
+
+class TestSyntheticData(unittest.TestCase):
+    """Week 7: a synthetic series as a backup data source."""
+
+    START = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+    def test_series_has_the_asked_length_step_and_shape(self) -> None:
+        obs = generate_synthetic_observations(self.START, count=96, step_minutes=15, seed=1,
+                                              missing_share=0, outlier_share=0)
+
+        self.assertEqual(len(obs), 96)
+        self.assertEqual(obs[1].timestamp - obs[0].timestamp, timedelta(minutes=15))
+        self.assertTrue(all(1.0 < o.value < 2.0 for o in obs))  # base 1.5 +- 0.2 cycle + noise
+        Series(obs[0].sensor_id, obs)  # time strictly increases
+
+    def test_same_seed_gives_the_same_series(self) -> None:
+        first = generate_synthetic_observations(self.START, seed=5)
+        self.assertEqual(first, generate_synthetic_observations(self.START, seed=5))
+        self.assertNotEqual(first, generate_synthetic_observations(self.START, seed=6))
+
+    def test_gaps_and_outliers_are_there_and_cleaning_finds_the_outliers(self) -> None:
+        obs = generate_synthetic_observations(self.START, count=2000, seed=3,
+                                              missing_share=0.05, outlier_share=0.01)
+
+        gaps = sum(o.value is None for o in obs)
+        self.assertTrue(50 <= gaps <= 150)
+        _, rejected = clean_observations(obs)
+        self.assertTrue(rejected and all("spike" in reason for reason in rejected))
+
+    def test_bad_arguments_raise_value_error(self) -> None:
+        bad = [{"count": 0}, {"count": 2.5}, {"step_minutes": -15}, {"step_minutes": True},
+               {"noise": -0.1}, {"missing_share": 1.0}, {"outlier_share": -0.1}]
+        for kwargs in bad:
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                generate_synthetic_observations(self.START, **kwargs)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            generate_synthetic_observations(datetime(2026, 12, 1))
+
+
+class TestExport(unittest.TestCase):
+    """Week 7: export of results to CSV and JSON."""
+
+    def setUp(self) -> None:
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        start = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        self.obs = [Observation(start, "S1", 1.23456, "Approved"),
+                    Observation(start + timedelta(hours=1), "S1", None, None),
+                    Observation(start + timedelta(hours=2), "S1", 2.0, "Попередні")]
+
+    def path(self, name: str) -> str:
+        return os.path.join(self.tmp.name, name)
+
+    def test_csv_with_delimiter_decimals_and_encoding(self) -> None:
+        rows = export_csv(self.obs, self.path("a.csv"), encoding="cp1251", delimiter=";", decimals=2)
+
+        self.assertEqual(rows, 3)
+        with open(self.path("a.csv"), encoding="cp1251", newline="") as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual(lines[0], "time;sensor_id;value;status")
+        self.assertEqual(lines[1], "2026-12-01T12:00:00+00:00;S1;1.23;Approved")
+        self.assertEqual(lines[2], "2026-12-01T13:00:00+00:00;S1;;")  # a gap is an empty cell
+        self.assertTrue(lines[3].endswith(";Попередні"))
+
+    def test_json_reads_back_into_the_same_observations(self) -> None:
+        count = export_json(self.obs, self.path("a.json"))
+
+        with open(self.path("a.json"), encoding="utf-8") as fh:
+            data = json.load(fh)
+        self.assertEqual(count, 3)
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual([Observation.from_dict(item) for item in data["observations"]], self.obs)
+        with open(self.path("a.json"), encoding="utf-8") as fh:
+            self.assertIn("Попередні", fh.read())  # not escaped as \\u...
+
+    def test_forecast_csv_with_and_without_band(self) -> None:
+        stamps = [o.timestamp for o in self.obs]
+        plain = ForecastResult("S1", "naive", stamps, [1.0, 1.0, 1.0])
+        banded = ForecastResult("S1", "ar", stamps, [1.0, 1.1, 1.2], [0.9, 1.0, 1.1], [1.1, 1.2, 1.3])
+
+        export_forecast_csv(plain, self.path("p.csv"))
+        export_forecast_csv(banded, self.path("b.csv"), decimals=1)
+
+        with open(self.path("p.csv"), encoding="utf-8") as fh:
+            self.assertEqual(fh.readline().strip(), "time,value")
+        with open(self.path("b.csv"), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        self.assertEqual(lines[0], "time,value,lower,upper")
+        self.assertTrue(lines[2].endswith(",1.1,1.0,1.2"))
+
+    def test_bad_format_raises_value_error(self) -> None:
+        for kwargs in ({"encoding": "no-such-codec"}, {"delimiter": ";;"}, {"decimals": -1}):
+            with self.subTest(kwargs), self.assertRaises(ValueError):
+                export_csv(self.obs, self.path("x.csv"), **kwargs)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            export_json(self.obs, self.path("x.json"), encoding="no-such-codec")
+        with self.assertRaises(UnicodeEncodeError):
+            export_csv(self.obs, self.path("x.csv"), encoding="ascii")  # Cyrillic status
 
 
 if __name__ == "__main__":
