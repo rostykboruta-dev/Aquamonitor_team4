@@ -449,6 +449,10 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
 * `run_tests.py` (repository root) runs all tests without installing the package; exit code 0 or 1.
 
 Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
+* Week 7: Enter starts Load (a second request is ignored while loading). Changing the station
+  or either date clears the loaded series, text, chart and alarms; an older in-flight result
+  is discarded. Closing the window during a download discards the pending callback.
+  Domain errors, including invalid alarm thresholds, are shown in the window.
 * `MainWindow(root, config: AppConfig)` — the view: station (list of `STATIONS` or any USGS site number),
   dates "From" / "To", horizon slider 1–48 h, buttons "Load" and "Forecast", a status line and a text field
   with the result. Errors are shown with `messagebox`; it has no logic of its own.
