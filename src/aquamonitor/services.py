@@ -17,7 +17,7 @@ from aquamonitor.dataio import (
     parse_log_line,
     parse_usgs_json,
 )
-from aquamonitor.domain import HydroError, Observation, Series
+from aquamonitor.domain import HydroError, Observation, Series, ForecastResult
 from aquamonitor.infra import log_call, logger, timed
 
 
@@ -34,33 +34,6 @@ class LoadedSeries:
     series: Series
     rejected: list[str]
     sensors: list[str]
-
-
-@dataclass(frozen=True)
-class ForecastResult:
-    """Forecast output returned by the application layer.
-
-    Temporary definition until ForecastResult is merged into domain.py.
-    """
-
-    sensor_id: str
-    model: str
-    timestamps: list[datetime]
-    values: list[float]
-    lower: list[float] | None = None
-    upper: list[float] | None = None
-    metrics: dict[str, float] | None = None
-
-    def __post_init__(self) -> None:
-        if len(self.timestamps) != len(self.values):
-            raise HydroError("timestamps and values must have the same length.")
-        if self.lower is not None and len(self.lower) != len(self.values):
-            raise HydroError("lower must have the same length as values.")
-        if self.upper is not None and len(self.upper) != len(self.values):
-            raise HydroError("upper must have the same length as values.")
-        if self.lower is not None and self.upper is not None:
-            if any(low > high for low, high in zip(self.lower, self.upper)):
-                raise HydroError("lower cannot exceed upper.")
 
 
 # --- File reading helpers ---
