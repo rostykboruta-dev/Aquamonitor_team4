@@ -1,10 +1,17 @@
 import math
+import random
 import unittest
 
 from datetime import timedelta
+from functools import partial
+from unittest.mock import patch
+
+import numpy as np
 
 from aquamonitor.core import (
     FORECASTERS,
+    ar_forecast,
+    ols_forecast,
     evaluate_forecast,
     walk_forward,
     calculate_metrics,
@@ -330,6 +337,152 @@ class TestNonFiniteValues(unittest.TestCase):
         for bad in (math.nan, math.inf, 1e300):
             with self.subTest(bad), self.assertRaises(ValueError):
                 hours_to_steps(stamps, bad)
+
+
+def rain_driven_series(n: int, seed: int = 1) -> tuple[list[float], list[float]]:
+    """A level that rises after rain: level[t] = 0.2 + 0.85·level[t-1] + 0.05·rain[t-1] + noise."""
+    rng = random.Random(seed)
+    rain = [rng.uniform(0, 8) if rng.random() < 0.15 else 0.0 for _ in range(n)]
+    level = [1.0]
+    for t in range(1, n):
+        level.append(0.2 + 0.85 * level[-1] + 0.05 * rain[t - 1] + rng.gauss(0, 0.005))
+    return level, rain
+
+
+class TestOlsForecast(unittest.TestCase):
+    """Straight line by ordinary least squares (normal equations)."""
+
+    def test_continues_a_straight_line_exactly(self) -> None:
+        forecast = ols_forecast([1.0, 3.0, 5.0, 7.0], 3)
+
+        for got, expected in zip(forecast, [9.0, 11.0, 13.0]):
+            self.assertAlmostEqual(got, expected)
+
+    def test_matches_numpy_polyfit_on_noisy_data(self) -> None:
+        values = [2.0, 2.3, 2.1, 2.6, 2.8, 2.7, 3.1]
+        slope, intercept = np.polyfit(range(len(values)), values, 1)
+        expected = [intercept + slope * t for t in range(len(values), len(values) + 2)]
+
+        for got, want in zip(ols_forecast(values, 2), expected):
+            self.assertAlmostEqual(got, want)
+
+    def test_window_fits_only_the_last_points(self) -> None:
+        forecast = ols_forecast([5.0, 5.0, 5.0, 1.0, 2.0, 3.0], 2, window=3)
+
+        for got, expected in zip(forecast, [4.0, 5.0]):
+            self.assertAlmostEqual(got, expected)
+
+    def test_flat_series_gives_a_flat_forecast_of_plain_floats(self) -> None:
+        forecast = ols_forecast([2.5] * 6, 3)
+
+        self.assertEqual([type(value) for value in forecast], [float] * 3)
+        for value in forecast:
+            self.assertAlmostEqual(value, 2.5)
+
+    def test_bad_arguments_raise(self) -> None:
+        cases = {
+            "one point": lambda: ols_forecast([1.0], 2),
+            "window of one": lambda: ols_forecast([1.0, 2.0, 3.0], 2, window=1),
+            "zero horizon": lambda: ols_forecast([1.0, 2.0], 0),
+            "zero window": lambda: ols_forecast([1.0, 2.0], 1, window=0),
+            "NaN": lambda: ols_forecast([1.0, math.nan, 3.0], 1),
+        }
+        for name, call in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                call()
+        with self.assertRaises(TypeError):
+            ols_forecast([1.0, None, 3.0], 1)  # type: ignore[list-item]
+
+
+class TestArForecast(unittest.TestCase):
+    """AR(p) fitted by least squares, optionally with rain as an exogenous input."""
+
+    def test_recovers_an_exact_ar1_process(self) -> None:
+        values = [1.0]
+        for _ in range(30):
+            values.append(0.5 + 0.8 * values[-1])
+        expected, last = [], values[-1]
+        for _ in range(4):
+            last = 0.5 + 0.8 * last
+            expected.append(last)
+
+        for got, want in zip(ar_forecast(values, 4, p=1), expected):
+            self.assertAlmostEqual(got, want)
+
+    def test_uses_the_rain_that_falls_during_the_forecast(self) -> None:
+        rain = [0.0] * 40
+        for t in (5, 12, 20, 27, 33, 39):
+            rain[t] = 4.0
+        level = [1.0]
+        for t in range(1, 40):
+            level.append(0.2 + 0.8 * level[-1] + 0.1 * rain[t - 1])
+        future_rain = [0.0, 6.0, 0.0]
+        expected, last, previous_rain = [], level[-1], rain[-1]
+        for amount in future_rain:
+            last = 0.2 + 0.8 * last + 0.1 * previous_rain
+            expected.append(last)
+            previous_rain = amount
+
+        forecast = ar_forecast(level, 3, p=1, rain=rain + future_rain)
+
+        for got, want in zip(forecast, expected):
+            self.assertAlmostEqual(got, want)
+
+    def test_missing_future_rain_counts_as_dry(self) -> None:
+        level, rain = rain_driven_series(60)
+
+        self.assertEqual(ar_forecast(level, 5, rain=rain),
+                         ar_forecast(level, 5, rain=rain + [0.0] * 5))
+
+    def test_rain_bound_with_partial_works_with_the_evaluation_unchanged(self) -> None:
+        """Rule 7: an extra input is bound with functools.partial; walk_forward cuts the history."""
+        level, rain = rain_driven_series(300)
+        with_rain = partial(ar_forecast, rain=rain)
+
+        without = walk_forward(level, 12, 100, ar_forecast)["MAE"]
+        driven = walk_forward(level, 12, 100, with_rain)["MAE"]
+
+        self.assertIn("MAE", evaluate_forecast(level, 12, with_rain))
+        self.assertLess(driven, without / 5)
+        self.assertLess(driven, walk_forward(level, 12, 100, naive_forecast)["MAE"])
+
+    def test_flat_or_short_history_still_gives_a_forecast(self) -> None:
+        """Dependent columns or fewer rows than coefficients fall back to numpy.linalg.lstsq."""
+        flat = ar_forecast([2.0] * 10, 3)
+        short = ar_forecast([0.0, 1.0, 2.0, 3.0, 4.0], 3, p=3)
+
+        for value in flat:
+            self.assertAlmostEqual(value, 2.0)
+        self.assertEqual(len(short), 3)
+
+    def test_normal_equations_are_solved_when_columns_are_independent(self) -> None:
+        level, rain = rain_driven_series(50)
+        with patch("aquamonitor.core.np.linalg.solve", wraps=np.linalg.solve) as solve, \
+                patch("aquamonitor.core.np.linalg.lstsq", wraps=np.linalg.lstsq) as lstsq:
+            ar_forecast(level, 2, rain=rain)
+
+        self.assertEqual(solve.call_count, 1)
+        self.assertEqual(lstsq.call_count, 0)
+
+    def test_bad_arguments_raise(self) -> None:
+        level, rain = rain_driven_series(20)
+        cases = {
+            "p is zero": lambda: ar_forecast(level, 2, p=0),
+            "p is bool": lambda: ar_forecast(level, 2, p=True),
+            "history not longer than p": lambda: ar_forecast([1.0, 2.0, 3.0], 2, p=3),
+            "rain shorter than history": lambda: ar_forecast(level, 2, rain=rain[:-1]),
+            "negative rain": lambda: ar_forecast(level, 2, rain=[-1.0] + rain[1:]),
+            "NaN rain": lambda: ar_forecast(level, 2, rain=[math.nan] + rain[1:]),
+            "NaN level": lambda: ar_forecast([math.nan] + level[1:], 2),
+            "zero horizon": lambda: ar_forecast(level, 0),
+        }
+        for name, call in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                call()
+
+    def test_registered_by_name(self) -> None:
+        self.assertIs(get_forecaster("ols"), ols_forecast)
+        self.assertIs(get_forecaster("ar"), ar_forecast)
 
 
 if __name__ == "__main__":

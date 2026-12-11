@@ -2,6 +2,10 @@ import math
 from bisect import bisect_left
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
 
 from aquamonitor.domain import MissingDataError, Observation, Series
 
@@ -293,9 +297,135 @@ def naive_forecast(values: list[float], horizon: int) -> list[float]:
     return [float(values[-1])] * horizon
 
 
+# numpy.linalg returns arrays of "some float", so the helpers accept any float dtype.
+Vector = npt.NDArray[np.floating[Any]]
+
+
+def _least_squares(design: Vector, target: Vector) -> Vector:
+    """Solve the least-squares problem design @ coef ≈ target.
+
+    With independent columns the normal equations (XᵀX)·coef = Xᵀy are solved
+    with numpy.linalg.solve. When the columns are dependent (a flat river makes
+    the lag columns equal to the intercept) or there are fewer rows than
+    columns, XᵀX cannot be inverted, so numpy.linalg.lstsq gives the solution
+    with the smallest coefficients instead.
+    """
+    if np.linalg.matrix_rank(design) == design.shape[1]:
+        gram = design.T @ design
+        return np.linalg.solve(gram, design.T @ target)
+    coef, *_ = np.linalg.lstsq(design, target, rcond=None)
+    return coef
+
+
+def _to_floats(forecast: Vector) -> list[float]:
+    """Return the forecast as plain floats (NumPy stays inside core.py).
+
+    Raises:
+        ValueError: If the model produced NaN or infinity.
+    """
+    if not np.all(np.isfinite(forecast)):
+        raise ValueError("the model produced NaN or infinity; the series cannot be fitted.")
+    return [float(value) for value in forecast]
+
+
+def ols_forecast(values: list[float], horizon: int, window: int | None = None) -> list[float]:
+    """Forecast with a straight line fitted by ordinary least squares.
+
+    The line level = a + b·t is fitted to the last `window` points (all points
+    when window is None) through the normal equations, then continued for
+    `horizon` steps.
+
+    Raises:
+        ValueError: If horizon or window is not a positive integer, fewer than
+            two points are used for the fit, or values has NaN or infinity.
+        TypeError: If values contains non-numeric items (fill gaps first).
+    """
+    _check_horizon(horizon)
+    _validate(values, 1)
+    if window is not None:
+        _check_horizon(window)
+    history = np.asarray(values[-window:] if window else values, dtype=np.float64)
+    if history.size < 2:
+        raise ValueError("at least two points are needed to fit a line.")
+    steps = np.arange(history.size, dtype=np.float64)
+    design = np.column_stack([np.ones_like(steps), steps])
+    intercept, slope = _least_squares(design, history)
+    future = np.arange(history.size, history.size + horizon, dtype=np.float64)
+    return _to_floats(intercept + slope * future)
+
+
+def _rain_vector(rain: list[float], needed: int, total: int) -> Vector:
+    """Return the rain for steps 0..total-1; steps after the given rain are dry (0.0).
+
+    Raises:
+        ValueError: If rain covers fewer than `needed` steps or has a negative,
+            NaN or infinite amount.
+        TypeError: If rain contains non-numeric items.
+    """
+    if len(rain) < needed:
+        raise ValueError(f"rain must cover the history: {needed} steps, got {len(rain)}.")
+    _validate(rain, 1)
+    if min(rain) < 0:
+        raise ValueError("rain must not be negative.")
+    known = np.asarray(rain[:total], dtype=np.float64)
+    return np.concatenate([known, np.zeros(total - known.size)])
+
+
+def ar_forecast(values: list[float], horizon: int, p: int = 3,
+                rain: list[float] | None = None) -> list[float]:
+    """Forecast with an autoregression AR(p), optionally driven by rain.
+
+    The model is level[t] = c + Σ φ_i·level[t-i] + Σ γ_i·rain[t-i], i = 1..p,
+    fitted by least squares on the history and then run step by step: every
+    forecast point becomes a lag of the next one.
+
+    Rain is an exogenous input aligned with `values` step by step (rain[i] is
+    the rain of step i, e.g. a column of analytics.merge_level_and_rain). It
+    must cover the history; amounts after it are the rain expected during the
+    forecast, and steps without them count as dry. Bind it with
+    functools.partial(ar_forecast, rain=...) to get a Forecaster: then
+    evaluate_forecast and walk_forward cut the history and the rain that
+    follows it is the "future" rain.
+
+    Raises:
+        ValueError: If horizon or p is not a positive integer, the history has
+            no more than p points, values or rain has NaN or infinity, rain is
+            negative or shorter than the history.
+        TypeError: If values or rain contains non-numeric items.
+    """
+    _check_horizon(horizon)
+    if not isinstance(p, int) or isinstance(p, bool) or p <= 0:
+        raise ValueError("p must be an integer greater than 0.")
+    _validate(values, 1)
+    n = len(values)
+    if n <= p:
+        raise ValueError(f"AR({p}) needs more than {p} points of history, got {n}.")
+
+    level = np.empty(n + horizon, dtype=np.float64)
+    level[:n] = values
+    rain_all = None if rain is None else _rain_vector(rain, n, n + horizon)
+
+    def features(t: int) -> Vector:
+        """Intercept, the p previous levels and (with rain) the p previous rain amounts."""
+        parts = [np.ones(1), level[t - p:t][::-1]]
+        if rain_all is not None:
+            parts.append(rain_all[t - p:t][::-1])
+        return np.concatenate(parts)
+
+    design = np.vstack([features(t) for t in range(p, n)])
+    coef = _least_squares(design, level[p:n])
+    for t in range(n, n + horizon):
+        level[t] = features(t) @ coef
+    return _to_floats(level[n:])
+
+
 # Models by name; a new model is added here and the CLI and the window find it.
+# ar_forecast is registered without rain: rain belongs to a series, so it is bound
+# with functools.partial where the rain is known.
 FORECASTERS: dict[str, Forecaster] = {
     "naive": naive_forecast,
+    "ols": ols_forecast,
+    "ar": ar_forecast,
 }
 
 

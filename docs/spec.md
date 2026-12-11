@@ -268,6 +268,25 @@ Added in week 4 (role C):
 * Convention of the module: functions that need time (gap filling, `hours_to_steps`, `forecast_timestamps`) take a
   `Series` or its timestamps; pure computations (rolling statistics, forecasts, metrics) take `list[float]`.
 
+Added in week 6 (role C):
+* `ols_forecast(values: list[float], horizon: int, window: int | None = None) -> list[float]` — a straight line
+  `a + b·t` fitted by ordinary least squares to the last `window` points (all when `None`) through the normal
+  equations `(XᵀX)·coef = Xᵀy` (`numpy.linalg.solve`), continued for `horizon` steps. Fewer than two points for the
+  fit raise `ValueError`. Registered as `"ols"`.
+* `ar_forecast(values: list[float], horizon: int, p: int = 3, rain: list[float] | None = None) -> list[float]` —
+  autoregression `level[t] = c + Σ φᵢ·level[t-i] + Σ γᵢ·rain[t-i]`, `i = 1..p`, fitted by least squares and run
+  step by step (each forecast point is a lag of the next one). Registered as `"ar"` (without rain).
+  * `rain` is an exogenous input aligned with `values` step by step (e.g. the `rain` column of
+    `analytics.merge_level_and_rain`). It must cover the history; amounts after it are the rain expected during the
+    forecast, and missing ones count as dry (`0.0`). Rain is bound with `functools.partial(ar_forecast, rain=...)`
+    (rule 7), so `evaluate_forecast` and `walk_forward` work unchanged: the rain after the cut is the "future" rain.
+  * `p` that is not a positive integer, a history of no more than `p` points, rain shorter than the history,
+    negative rain and NaN or infinity raise `ValueError`.
+* Both models solve the normal equations when the columns are independent; when they are not (a flat river makes
+  the lag columns equal to the intercept) or there are fewer rows than coefficients, `numpy.linalg.lstsq` gives the
+  solution with the smallest coefficients. NumPy stays inside `core.py`: the models return plain `float`s, and a
+  forecast with NaN or infinity raises `ValueError`.
+
 
 ---
 
