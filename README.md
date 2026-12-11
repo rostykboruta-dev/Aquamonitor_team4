@@ -20,6 +20,14 @@ python -m venv .venv
 
 Активація: PowerShell — `.venv\Scripts\Activate.ps1`, Git Bash — `source .venv/Scripts/activate`, Linux і macOS — `source .venv/bin/activate`.
 
+Одна команда ставить пакет разом із numpy, pandas і matplotlib:
+
+```bash
+pip install .
+```
+
+Для розробки — ті самі версії, з якими проходять тести й CI, і пакет у режимі редагування:
+
 ```bash
 pip install -r requirements.txt
 pip install -e .
