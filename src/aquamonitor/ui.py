@@ -158,6 +158,7 @@ class View(Protocol):
     def show_error(self, text: str) -> None: ...
     def show_chart(self, figure: "Figure") -> None: ...
     def show_alerts(self, indicators: list[Indicator]) -> None: ...
+    def clear_data(self) -> None: ...
 
 
 # job, then on_done(result) or on_error(exception), both called in the window thread
@@ -195,23 +196,51 @@ class MainPresenter:
         self.data_dir = data_dir or tempfile.gettempdir()
         self.threshold = threshold
         self.series: Series | None = None
+        self._revision = 0
+        self._busy = False
+
+    def on_inputs_changed(self) -> None:
+        """Discard data for the previous station or dates, including pending results."""
+        self._revision += 1
+        self.series = None
+        self.view.clear_data()
+        self.view.show_status("Inputs changed. Load data again.")
 
     def on_load(self) -> None:
         """Download the chosen period of the station and load it as a series."""
+        if self._busy:
+            return
         try:
             site, period, _ = parse_inputs(*self.view.get_inputs())
         except ValueError as exc:
             self.view.show_error(str(exc))
             return
         path = os.path.join(self.data_dir, f"aquamonitor_{site}.json")
+        self.on_inputs_changed()
+        revision = self._revision
 
         def job() -> Any:
             self.api.fetch_to_file(site, period, path)
             return self.api.load_series(path)
 
+        self._busy = True
         self.view.set_busy(True)
         self.view.show_status(f"Loading {site} for {period} ...")
-        self.run_in_background(job, self._loaded, self._failed)
+        def done(loaded: Any) -> None:
+            self._busy = False
+            if revision != self._revision:
+                self.view.set_busy(False)
+                return
+            self._loaded(loaded)
+
+        def failed(exc: Exception) -> None:
+            self._busy = False
+            if revision != self._revision:
+                self.view.set_busy(False)
+                return
+            self._failed(exc)
+
+        self.run_in_background(job, done, failed)
 
     def _loaded(self, loaded: Any) -> None:
         self.series = loaded.series
@@ -221,7 +250,10 @@ class MainPresenter:
             f"Loaded {len(series)} points of {series.sensor_id}: "
             f"{series.count_missing()} missing, {len(loaded.rejected)} rejected while cleaning."
         )
-        self._show_series(series)
+        try:
+            self._show_series(series)
+        except HydroError as exc:
+            self.view.show_error(str(exc))
 
     def _failed(self, exc: Exception) -> None:
         self.view.set_busy(False)
@@ -243,9 +275,12 @@ class MainPresenter:
         except (HydroError, ValueError) as exc:
             self.view.show_error(str(exc))
             return
-        self.view.show_result(describe_forecast(self.series, result))
-        self.view.show_status(f"Forecast for {horizon:g} h is ready.")
-        self._show_series(self.series, result)
+        try:
+            self._show_series(self.series, result)
+            self.view.show_result(describe_forecast(self.series, result))
+            self.view.show_status(f"Forecast for {horizon:g} h is ready.")
+        except HydroError as exc:
+            self.view.show_error(str(exc))
 
     def _show_series(self, series: Series, result: ForecastResult | None = None) -> None:
         """Show the alarm indicators and the chart of the series (and of the forecast)."""
@@ -262,6 +297,7 @@ class MainWindow:
     """The widgets of the window; it has no logic of its own."""
 
     def __init__(self, root: tk.Tk, config: AppConfig) -> None:
+        self.root = root
         root.title("AquaMonitor")
         frame = ttk.Frame(root, padding=10)
         frame.grid(sticky="nsew")
@@ -274,6 +310,10 @@ class MainWindow:
         self.start.insert(0, (today - timedelta(days=7)).isoformat())
         self.end = ttk.Entry(frame, width=12)
         self.end.insert(0, today.isoformat())
+        self._input_vars = [tk.StringVar(value=widget.get())
+                            for widget in (self.station, self.start, self.end)]
+        for widget, variable in zip((self.station, self.start, self.end), self._input_vars):
+            widget.configure(textvariable=variable)
         self.horizon = tk.Scale(frame, from_=HORIZON_HOURS[0], to=HORIZON_HOURS[1],
                                 orient=tk.HORIZONTAL, length=300, label="Horizon, hours")
         self.horizon.set(min(max(config.horizon, HORIZON_HOURS[0]), HORIZON_HOURS[1]))
@@ -313,10 +353,24 @@ class MainWindow:
         frame.columnconfigure(4, weight=1)
         frame.rowconfigure(5, weight=1)
 
-    def bind(self, on_load: Callable[[], None], on_forecast: Callable[[], None]) -> None:
+    def bind(self, on_load: Callable[[], None], on_forecast: Callable[[], None],
+             on_inputs_changed: Callable[[], None]) -> None:
         """Connect the buttons to the presenter."""
         self.load_button.configure(command=on_load)
         self.forecast_button.configure(command=on_forecast)
+        self.root.bind("<Return>", lambda event: on_load())
+        for variable in self._input_vars:
+            variable.trace_add("write", lambda *_args: on_inputs_changed())
+
+    def clear_data(self) -> None:
+        """Clear results, alarms and chart when their input no longer matches."""
+        self.show_result("")
+        self.show_alerts([Indicator("Now: load data first", None),
+                          Indicator("Forecast: press Forecast", None),
+                          Indicator("Period: -", None)])
+        self.chart_widget.destroy()
+        self.chart_widget = ttk.Label(self.chart, text="Load data to see the chart.")
+        self.chart_widget.grid(sticky="nsew")
 
     def get_inputs(self) -> tuple[str, str, str, float]:
         return self.station.get(), self.start.get(), self.end.get(), float(self.horizon.get())
@@ -371,9 +425,17 @@ def thread_runner(root: tk.Misc, poll_ms: int = 100) -> Runner:
 
         def check() -> None:
             try:
+                if not root.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
                 ok, value = results.get_nowait()
             except queue.Empty:
-                root.after(poll_ms, check)
+                try:
+                    root.after(poll_ms, check)
+                except tk.TclError:
+                    pass  # the window was closed while polling
                 return
             if ok:
                 on_done(value)
@@ -395,7 +457,11 @@ def main() -> None:
         messagebox.showwarning("AquaMonitor", f"Configuration is ignored: {exc}")
         config = AppConfig()
     window = MainWindow(root, config)
-    threshold = Threshold(*config.alert_thresholds) if config.alert_thresholds else None
+    try:
+        threshold = Threshold(*config.alert_thresholds) if config.alert_thresholds else None
+    except HydroError as exc:
+        messagebox.showerror("AquaMonitor", str(exc))
+        threshold = None
     presenter = MainPresenter(window, run_in_background=thread_runner(root), threshold=threshold)
-    window.bind(presenter.on_load, presenter.on_forecast)
+    window.bind(presenter.on_load, presenter.on_forecast, presenter.on_inputs_changed)
     root.mainloop()

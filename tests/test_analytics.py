@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 from datetime import datetime, timezone
 import io
 import unittest
@@ -10,6 +11,13 @@ from typing import get_args
 
 from aquamonitor.analytics import (
     lag_correlation, merge_level_and_rain, resample_frame, series_to_frame, smooth,
+)
+from aquamonitor.analytics import (
+    make_lag_heatmap_figure,
+    make_monthly_boxplot_figure,
+    seasonal_profile,
+    station_statistics,
+    stations_frame,
 )
 from tests.helpers import make_series
 from aquamonitor import analytics, domain
@@ -296,6 +304,90 @@ class TestPandasPipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             resample_frame(series_to_frame(self.level), rule="every hour")
 
+
+
+class TestSeasonalProfiles(unittest.TestCase):
+    """Week 6: profiles by month and season (groupby, pivot_table), boxplot and heatmap."""
+
+    def setUp(self) -> None:
+        # Daily points from 2026-10-18 for 400 days; gauge B misses every 10th day.
+        self.a = make_series([(1440 * d, 1.0 + d % 3) for d in range(400)], "A")
+        self.b = make_series([(1440 * d, None if d % 10 == 0 else 5.0) for d in range(400)], "B")
+
+    def test_long_table_has_month_and_season(self) -> None:
+        table = stations_frame([self.a, self.b])
+
+        self.assertEqual(list(table.columns), ["sensor_id", "time", "level", "month", "season"])
+        self.assertEqual(len(table), 800)
+        first = table.iloc[0]
+        self.assertEqual((first["sensor_id"], first["month"], first["season"]), ("A", 10, "autumn"))
+        december = table[table["month"] == 12]["season"].unique()
+        self.assertEqual(list(december), ["winter"])
+
+    def test_statistics_of_every_gauge(self) -> None:
+        stats = station_statistics([self.a, self.b])
+
+        self.assertEqual(list(stats.index), ["A", "B"])
+        self.assertEqual(stats.loc["B", "count"], 360)
+        self.assertEqual(stats.loc["B", "missing"], 40)
+        self.assertAlmostEqual(stats.loc["B", "mean"], 5.0)
+        self.assertEqual((stats.loc["A", "min"], stats.loc["A", "max"]), (1.0, 3.0))
+
+    def test_profile_by_month_puts_gauges_side_by_side(self) -> None:
+        profile = seasonal_profile([self.a, self.b], by="month", stat="count")
+
+        self.assertEqual(list(profile.index), list(range(1, 13)))
+        self.assertEqual(list(profile.columns), ["A", "B"])
+        self.assertEqual(profile.loc[1, "A"], 31)  # one January in the data
+        self.assertEqual(profile.loc[10, "A"], 14 + 31)  # 2026-10-18..31 and October 2027
+
+    def test_profile_by_season_is_in_calendar_order(self) -> None:
+        profile = seasonal_profile([self.a, self.b], by="season")
+
+        self.assertEqual(list(profile.index), ["winter", "spring", "summer", "autumn"])
+        self.assertEqual(profile["B"].tolist(), [5.0] * 4)
+
+    def test_monthly_boxplot_has_a_box_per_month(self) -> None:
+        short = make_series([(1440 * d, float(d)) for d in range(20)])  # October and November
+
+        fig = make_monthly_boxplot_figure(short)
+
+        self.assertIsInstance(fig, Figure)
+        labels = [label.get_text() for label in fig.axes[0].get_xticklabels()]
+        self.assertEqual(labels, ["Oct", "Nov"])
+
+    def test_heatmap_has_a_row_per_name_and_a_column_per_lag(self) -> None:
+        correlations = {"A": {1: 0.5, 0: 0.1}, "B": {0: -0.2, 1: math.nan}}
+
+        fig = make_lag_heatmap_figure(correlations)
+
+        self.assertIsInstance(fig, Figure)
+        self.assertEqual(fig.axes[0].images[0].get_array().shape, (2, 2))
+        self.assertEqual([t.get_text() for t in fig.axes[0].get_yticklabels()], ["A", "B"])
+
+    def test_heatmap_of_lag_correlation_result(self) -> None:
+        rain = make_series([(60 * h, 5.0 if h % 37 < 2 else 0.0) for h in range(100)], "R")
+        level = make_series([(60 * h, 1.0 + h % 37 / 100) for h in range(100)], "L")
+
+        fig = make_lag_heatmap_figure({"L": lag_correlation(level, rain, max_lag_hours=24)})
+
+        self.assertEqual(fig.axes[0].images[0].get_array().shape, (1, 25))
+
+    def test_bad_data_raises_value_error(self) -> None:
+        empty_values = make_series([(0, None), (5, None)])
+        cases: list[Callable[[], object]] = [
+            lambda: stations_frame([]),
+            lambda: stations_frame([self.a, self.a]),
+            lambda: stations_frame([Series("E")]),
+            lambda: seasonal_profile([self.a], by="week"),
+            lambda: seasonal_profile([self.a], stat="mode"),  # type: ignore[arg-type]
+            lambda: make_monthly_boxplot_figure(empty_values),
+            lambda: make_lag_heatmap_figure({}),
+            lambda: make_lag_heatmap_figure({"A": {}}),
+        ]
+        for number, case in enumerate(cases):
+            with self.subTest(number), self.assertRaises(ValueError):
+                case()
 
 if __name__ == "__main__":
     unittest.main()

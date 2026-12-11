@@ -377,6 +377,12 @@ Pandas pipeline (week 5, role D). DataFrames do not leave `analytics` and the no
   cannot be computed), so other modules use it without pandas. A bad `max_lag_hours` raises `ValueError`.
 * The rain series needs hourly (or finer) data for the lags to mean hours; its source is chosen by role B.
 
+Week 7 report: `notebooks/report.ipynb` loads the local USGS sample through `services`,
+displays observed and forecast time series, a histogram, hourly averages and an hourly
+boxplot, and exports model accuracy and Python/NumPy rolling-statistic timings to CSV.
+The output directory defaults to `notebooks/output/` and can be set with
+`AQUAMONITOR_REPORT_DIR`. Jupyter is an optional separate installation.
+
 Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used):
 * `PLOT_STYLE: dict[str, Any]` and `styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Figure, Axes]`
   — the common look of every plot (size, grid, colours, axis labels).
@@ -401,6 +407,25 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
   and `upper` when both are available. The shaded area is labelled `"Confidence band"`.
 * Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
   keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
+
+Added in week 6 (role D) — seasonal profiles and statistics of gauges (DataFrames stay in `analytics` and the
+notebook, rule 4):
+* `SEASONS = ("winter", "spring", "summer", "autumn")` — meteorological seasons of the northern hemisphere
+  (December, January, February are winter).
+* `stations_frame(series_list: list[Series]) -> DataFrame` — one long table of several gauges: columns
+  `sensor_id`, `time` (UTC), `level` (NaN for a gap), `month` (1–12), `season` (ordered category). No series, an
+  empty series or two series with the same `sensor_id` raise `ValueError`.
+* `station_statistics(series_list) -> DataFrame` — `groupby("sensor_id")`: `count` (known values), `missing`,
+  `mean`, `std`, `min`, `median`, `max`, one row per gauge.
+* `seasonal_profile(series_list, by: str = "month", stat: ProfileStat = "mean") -> DataFrame` — `pivot_table`
+  with the months (1–12) or seasons as rows in calendar order and the sensor ids as columns;
+  `ProfileStat = Literal["mean", "median", "min", "max", "std", "count"]`. Another `by` or `stat` raises
+  `ValueError`.
+* `make_monthly_boxplot_figure(series: Series, unit: str = "m") -> Figure` — a box of the levels for every month
+  with data; a series without known values raises `ValueError`.
+* `make_lag_heatmap_figure(correlations: dict[str, dict[int, float]]) -> Figure` — rows are the names (gauges,
+  months), columns the lags, a cell the correlation from `lag_correlation` (colors from -1 to 1, NaN stays empty);
+  nothing to draw raises `ValueError`.
 
 ---
 
@@ -454,6 +479,10 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
 * `run_tests.py` (repository root) runs all tests without installing the package; exit code 0 or 1.
 
 Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
+* Week 7: Enter starts Load (a second request is ignored while loading). Changing the station
+  or either date clears the loaded series, text, chart and alarms; an older in-flight result
+  is discarded. Closing the window during a download discards the pending callback.
+  Domain errors, including invalid alarm thresholds, are shown in the window.
 * `MainWindow(root, config: AppConfig)` — the view: station (list of `STATIONS` or any USGS site number),
   dates "From" / "To", horizon slider 1–48 h, buttons "Load" and "Forecast", a status line and a text field
   with the result. Errors are shown with `messagebox`; it has no logic of its own.

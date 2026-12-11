@@ -43,6 +43,14 @@ pip install -e .
 python run_tests.py
 ```
 
+## Jupyter-звіт
+
+Встановіть пакет (`pip install -e .`) та JupyterLab (`pip install jupyterlab`),
+запустіть `jupyter lab` із кореня проєкту й відкрийте `notebooks/report.ipynb`.
+Звіт використовує локальний зразок USGS і не потребує мережі для отримання даних.
+Експортовані таблиці точності моделей і часу ковзних статистик зберігаються в
+`notebooks/output/`; каталог можна змінити змінною `AQUAMONITOR_REPORT_DIR`.
+
 Або стандартно: `python -m unittest discover -s tests`.
 
 ## Команди

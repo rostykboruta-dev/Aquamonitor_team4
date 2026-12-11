@@ -6,18 +6,20 @@ import unittest
 from collections.abc import Callable
 from datetime import date
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from matplotlib.figure import Figure
 
 from aquamonitor import services
 from aquamonitor.dataio import ParseError
-from aquamonitor.domain import AlertLevel, Threshold
+from aquamonitor.domain import AlertLevel, Threshold, ThresholdError
 from aquamonitor.ui import (
     Indicator,
     MainPresenter,
+    MainWindow,
     alert_indicators,
     describe_forecast,
+    main,
     parse_inputs,
     thread_runner,
 )
@@ -38,6 +40,7 @@ class FakeView:
         self.errors: list[str] = []
         self.charts: list[Figure] = []
         self.alerts: list[list[Indicator]] = []
+        self.clear_count = 0
 
     def get_inputs(self) -> tuple[str, str, str, float]:
         return self.inputs
@@ -59,6 +62,9 @@ class FakeView:
 
     def show_alerts(self, indicators: list[Indicator]) -> None:
         self.alerts.append(indicators)
+
+    def clear_data(self) -> None:
+        self.clear_count += 1
 
 
 class FakeApi:
@@ -209,12 +215,88 @@ class TestMainPresenter(unittest.TestCase):
         self.assertEqual(len(view.errors), 1)
         self.assertEqual(view.alerts[-1][0].text, "Now: no data")
 
+    def test_changed_station_or_dates_discard_loaded_data(self) -> None:
+        view, api = FakeView(), FakeApi()
+        presenter = self.presenter(view, api)
+        presenter.on_load()
+        presenter.on_inputs_changed()
+        self.assertIsNone(presenter.series)
+        self.assertGreaterEqual(view.clear_count, 1)
+        presenter.on_forecast()
+        self.assertEqual(view.errors[-1], "Load data first.")
+
+    def test_old_load_result_is_ignored_after_inputs_change(self) -> None:
+        view, api = FakeView(), FakeApi()
+        pending = []
+        def defer(job: object, done: object, fail: object) -> None:
+            pending.append((job, done, fail))
+        presenter = MainPresenter(view, run_in_background=defer, api=api)  # type: ignore[arg-type]
+        presenter.on_load()
+        presenter.on_load()  # Enter while busy must not create another request
+        self.assertEqual(len(pending), 1)
+        presenter.on_inputs_changed()
+        job, done, _ = pending[0]
+        done(job())  # type: ignore[operator]
+        self.assertIsNone(presenter.series)
+        self.assertFalse(view.busy[-1])
+        self.assertFalse(view.charts)
+
+    def test_threshold_error_in_alerts_is_shown(self) -> None:
+        view = FakeView()
+        presenter = self.presenter(view, FakeApi())
+        with patch("aquamonitor.ui.alert_indicators", side_effect=ThresholdError("bad limits")):
+            presenter.on_load()
+        self.assertIn("bad limits", view.errors)
+
+    def test_threshold_error_after_forecast_is_shown(self) -> None:
+        view = FakeView()
+        presenter = self.presenter(view, FakeApi())
+        presenter.on_load()
+        with patch("aquamonitor.ui.alert_indicators", side_effect=ThresholdError("bad threshold")):
+            presenter.on_forecast()
+        self.assertIn("bad threshold", view.errors)
+
+
+class TestWindowBindings(unittest.TestCase):
+    def test_enter_and_input_changes_call_presenter(self) -> None:
+        window = MainWindow.__new__(MainWindow)
+        window.root = MagicMock()
+        window.load_button = MagicMock()
+        window.forecast_button = MagicMock()
+        window._input_vars = [MagicMock(), MagicMock(), MagicMock()]
+        load, forecast, changed = MagicMock(), MagicMock(), MagicMock()
+        window.bind(load, forecast, changed)
+        event_handler = window.root.bind.call_args.args[1]
+        self.assertEqual(window.root.bind.call_args.args[0], "<Return>")
+        event_handler(None)
+        load.assert_called_once()
+        for variable in window._input_vars:
+            variable.trace_add.call_args.args[1]("name", "index", "write")
+        self.assertEqual(changed.call_count, 3)
+
+    def test_invalid_threshold_configuration_is_shown(self) -> None:
+        root, window = MagicMock(), MagicMock()
+        config = SimpleNamespace(alert_thresholds=(3.0, 2.0, 1.0))
+        with (patch("aquamonitor.ui.setup_logging"),
+              patch("aquamonitor.ui.tk.Tk", return_value=root),
+              patch("aquamonitor.ui.load_config", return_value=config),
+              patch("aquamonitor.ui.MainWindow", return_value=window),
+              patch("aquamonitor.ui.messagebox.showerror") as error):
+            main()
+        error.assert_called_once()
+        self.assertIn("threshold", error.call_args.args[1].lower())
+        root.mainloop.assert_called_once()
+
 
 class FakeRoot:
     """Stands in for tk.Tk: keeps the after() callbacks so the test can run them."""
 
     def __init__(self) -> None:
         self.pending: list[tuple[object, tuple[object, ...]]] = []
+        self.exists = True
+
+    def winfo_exists(self) -> bool:
+        return self.exists
 
     def after(self, ms: int, func: object, *args: object) -> None:
         self.pending.append((func, args))
@@ -246,6 +328,19 @@ class TestThreadRunner(unittest.TestCase):
         self.assertIn(("done", 42, main), seen)
         errors = [value for kind, value, name in seen if kind == "error" and name == main]
         self.assertIsInstance(errors[0], ZeroDivisionError)
+
+    def test_closing_window_discards_pending_result(self) -> None:
+        root = FakeRoot()
+        release = threading.Event()
+        run = thread_runner(root)  # type: ignore[arg-type]
+        done, error = MagicMock(), MagicMock()
+        run(lambda: release.wait(2), done, error)
+        root.exists = False
+        release.set()
+        root.run_pending()
+        done.assert_not_called()
+        error.assert_not_called()
+        self.assertFalse(root.pending)
 
 
 class TestAlertIndicators(unittest.TestCase):
