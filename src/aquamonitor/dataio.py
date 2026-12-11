@@ -1,7 +1,7 @@
+import dataclasses
 import json
 import math
 import re
-import copy
 import statistics
 import urllib.error
 import urllib.parse
@@ -295,8 +295,7 @@ def clean_observations(
             rejected.append(f"{label}: value {obs.value} outside [{min_value}, {max_value}]")
             continue
         if obs.timestamp.utcoffset() != timedelta(0):
-            obs = copy.copy(obs)
-            obs.timestamp = stamp
+            obs = dataclasses.replace(obs, timestamp=stamp)
         kept.append(obs)
     spikes = _find_spikes(kept, window, n_sigmas, min_deviation)
     for index in sorted(spikes):

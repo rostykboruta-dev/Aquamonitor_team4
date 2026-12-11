@@ -123,6 +123,52 @@ class TestObservation(unittest.TestCase):
             Observation(naive_dt, self.sensor_id, 10.0)
 
 
+class TestObservationIsFrozen(unittest.TestCase):
+
+    def setUp(self) -> None:
+        self.now = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
+        self.obs = Observation(self.now, "L-01", 1.5, "Approved")
+
+    def test_equal_fields_make_equal_observations(self) -> None:
+        same = Observation(self.now, "L-01", 1.5, "Approved")
+
+        self.assertEqual(self.obs, same)
+        self.assertEqual(hash(self.obs), hash(same))
+        self.assertEqual(len({self.obs, same}), 1)
+        self.assertNotEqual(self.obs, Observation(self.now, "L-01", 1.6, "Approved"))
+        self.assertNotEqual(self.obs, Observation(self.now, "L-01", 1.5))
+
+    def test_int_and_float_values_give_equal_observations(self) -> None:
+        self.assertEqual(Observation(self.now, "L-01", 2), Observation(self.now, "L-01", 2.0))
+
+    def test_fields_cannot_be_changed(self) -> None:
+        for name, value in (("timestamp", self.now + timedelta(hours=1)), ("sensor_id", "L-02"),
+                            ("value", 9.9), ("status", None)):
+            with self.subTest(name), self.assertRaises(dataclasses.FrozenInstanceError):
+                setattr(self.obs, name, value)
+        self.assertEqual(self.obs, Observation(self.now, "L-01", 1.5, "Approved"))
+
+    def test_replace_makes_a_checked_copy(self) -> None:
+        changed = dataclasses.replace(self.obs, value=2)
+
+        self.assertEqual(changed.value, 2.0)
+        self.assertIsInstance(changed.value, float)
+        self.assertEqual(self.obs.value, 1.5)
+
+    def test_replace_with_bad_data_raises_sensor_error(self) -> None:
+        for changes in ({"value": True}, {"value": "1.5"}, {"timestamp": datetime(2026, 12, 11)},
+                        {"sensor_id": ""}, {"status": ""}):
+            with self.subTest(changes), self.assertRaises(SensorError):
+                dataclasses.replace(self.obs, **changes)
+
+    def test_repr_stays_short(self) -> None:
+        self.assertEqual(
+            repr(self.obs),
+            "Observation(timestamp='2026-12-11T12:00:00+00:00', sensor_id='L-01', "
+            "value=1.5, status='Approved')",
+        )
+
+
 class TestSeries(unittest.TestCase):
 
     def setUp(self) -> None:

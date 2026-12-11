@@ -277,13 +277,19 @@ def _parse_time(text: object, kind: str) -> datetime:
         raise HydroError(f"{kind} time {text!r} is not in ISO 8601 format.") from None
 
 
+@dataclass(frozen=True)
 class Observation:
     """A single measurement entity at a hydrological station.
+
+    A frozen dataclass: two observations with equal fields are equal (and have
+    the same hash), and a field cannot be changed after creation. A changed copy
+    is made with dataclasses.replace, which runs the checks again.
 
     Args:
         timestamp (datetime): UTC or timezone-aware datetime of the observation.
         sensor_id (str): ID of the sensor that recorded the observation.
-        value (int | float | None): Measured value or None if missing.
+        value (int | float | None): Measured value or None if missing;
+            an int becomes a float.
         status (str | None): Data status from the source, e.g. "Provisional"
             or "Approved" for USGS; None if the source does not give one.
 
@@ -292,33 +298,25 @@ class Observation:
             has incorrect type, or status is not a non-empty string or None.
     """
 
-    def __init__(
-        self,
-        timestamp: datetime,
-        sensor_id: str,
-        value: int | float | None,
-        status: str | None = None,
-    ) -> None:
-        if not isinstance(timestamp, datetime):
+    timestamp: datetime
+    sensor_id: str
+    value: float | None
+    status: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.timestamp, datetime):
             raise SensorError("timestamp must be a datetime object.")
-        if timestamp.tzinfo is None:
+        if self.timestamp.tzinfo is None:
             raise SensorError("timestamp must contain timezone info (tzinfo).")
-        if not isinstance(sensor_id, str) or not sensor_id:
+        if not isinstance(self.sensor_id, str) or not self.sensor_id:
             raise SensorError("sensor_id must be a non-empty string.")
 
-        if value is not None:
-            if isinstance(value, bool) or not isinstance(
-                value, (int, float)
-            ):
+        if self.value is not None:
+            if not _is_number(self.value):
                 raise SensorError("value must be a number or None.")
-            value = float(value)
-        if status is not None and (not isinstance(status, str) or not status):
+            object.__setattr__(self, "value", float(self.value))
+        if self.status is not None and (not isinstance(self.status, str) or not self.status):
             raise SensorError("status must be a non-empty string or None.")
-
-        self.timestamp: datetime = timestamp
-        self.sensor_id: str = sensor_id
-        self.value: float | None = value
-        self.status: str | None = status
 
     def is_missing(self) -> bool:
         """Returns True if the observation value is missing."""

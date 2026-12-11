@@ -77,9 +77,6 @@ needed.
 
 When the code is merged, its owner moves the description into the section of that module.
 
-* **`domain.py` (role A)**:
-  * `Observation` becomes a frozen dataclass with the same fields and checks (rule 9): two
-    observations with equal fields are equal, and a field cannot be changed after creation.
 * **`dataio.py` (role B)** — `read_observations(path: str) -> list[Observation]` chooses the
   parser by the file extension: `.json` → `parse_usgs_json`, `.log` → `parse_log_line` for
   every non-empty line. An unknown extension or an empty file raises `ParseError`.
@@ -87,7 +84,6 @@ When the code is merged, its owner moves the description into the section of tha
     `parse_log_line` turns the site `01646500` into `USGS-01646500-00065`, as
     `parse_usgs_json` does (log values are gauge height; a site that already has an agency
     prefix keeps it).
-  * `clean_observations` makes the UTC copy of an observation with `dataclasses.replace`.
 * **`cli.py` (role E)** — a command is bound to its handler with
   `subparser.set_defaults(handler=...)` instead of an `if` / `elif` chain.
 * **`services.py` (role E)**:
@@ -148,9 +144,14 @@ When the code is merged, its owner moves the description into the section of tha
     a level outside it raises `SensorError`; `None` disables the check.
 * **`RainGauge(Sensor)`**: precipitation sensor (`unit="mm"`).
 * **`TemperatureSensor(Sensor)`**: temperature sensor (`unit="degC"`).
-* **`Observation(timestamp: datetime, sensor_id: str, value: float | None, status: str | None = None)`**
-  * `timestamp` must contain time zone information (`tzinfo`); `value` is a number (not `bool`) or `None`.
+* **`Observation(timestamp: datetime, sensor_id: str, value: float | None, status: str | None = None)`** — a frozen
+  dataclass (rule 9).
+  * `timestamp` must contain time zone information (`tzinfo`); `value` is a number (not `bool`) or `None`, and an `int`
+    becomes `float`. An invalid field raises `SensorError`, also in `dataclasses.replace`.
   * `status` — data status from the source (`"Provisional"`, `"Approved"`), a non-empty string or `None`.
+  * Two observations with equal fields are equal and have the same hash, so they can be compared with `==` and kept
+    in a `set` or as `dict` keys. A field cannot be changed after creation (`dataclasses.FrozenInstanceError`); a
+    changed copy is made with `dataclasses.replace`.
   * `is_missing() -> bool` — returns `True` if `value is None`.
 * **`Series(sensor_id: str, observations: list[Observation] | None = None)`**
   * `add_observation(obs: Observation)` — checks `sensor_id` and that time strictly increases
@@ -201,7 +202,7 @@ When the code is merged, its owner moves the description into the section of tha
 * `fetch_usgs_json(site, parameter=GAUGE_HEIGHT, period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
 * `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
-* `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
+* `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. An observation that is not in UTC is replaced by a UTC copy made with `dataclasses.replace`; the input observations are not changed. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
 

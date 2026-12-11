@@ -248,6 +248,21 @@ class TestCleanObservations(unittest.TestCase):
         self.assertIn("duplicate", rejected[0])
         self.assertIn("999.0", rejected[1])
 
+    def test_utc_copy_keeps_the_input_unchanged(self) -> None:
+        plus3 = timezone(timedelta(hours=3))
+        original = Observation(datetime(2026, 10, 18, 15, 10, tzinfo=plus3), "S1", 3.0, "Approved")
+
+        cleaned, _ = clean_observations([original])
+
+        self.assertEqual(cleaned, [Observation(datetime(2026, 10, 18, 12, 10, tzinfo=timezone.utc),
+                                               "S1", 3.0, "Approved")])
+        self.assertEqual(original.timestamp.utcoffset(), timedelta(hours=3))
+
+    def test_utc_observation_is_kept_as_it_is(self) -> None:
+        obs = Observation(datetime(2026, 10, 18, 12, 0, tzinfo=timezone.utc), "S1", 3.0)
+
+        self.assertIs(clean_observations([obs])[0][0], obs)
+
     def test_empty_input(self) -> None:
         self.assertEqual(clean_observations([]), ([], []))
 
