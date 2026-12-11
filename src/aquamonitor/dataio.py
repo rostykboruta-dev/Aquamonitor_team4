@@ -1,12 +1,14 @@
 import dataclasses
 import json
 import math
+import os
 import re
 import statistics
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from aquamonitor.domain import HydroError, Observation, SensorError, convert_units
 
@@ -220,6 +222,53 @@ def parse_log_line(line: str) -> Observation:
                        _sensor_id(match["site"]), value, _FLAGS[match["flag"]])
 
 
+def read_observations(path: str | os.PathLike[str]) -> list[Observation]:
+    """Reads observations from a `.json` (USGS GeoJSON) or `.log` (station log) file.
+
+    Selects the parser by case-insensitive file extension. Empty lines and `#`
+    comments are ignored in `.log` files. Returns observations sorted by
+    `(sensor_id, timestamp)`.
+
+    Raises:
+        OSError: If the file cannot be opened or read.
+        ParseError: If the extension is unsupported, the file is empty or has no
+            observations, cannot be decoded as UTF-8, or contains malformed data.
+    """
+    file_path = Path(path)
+    ext = file_path.suffix.lower()
+    if ext not in {".json", ".log"}:
+        raise ParseError(f"unsupported file extension {file_path.suffix!r} for {file_path}")
+
+    with file_path.open("rb") as fh:
+        raw_bytes = fh.read()
+
+    if not raw_bytes:
+        raise ParseError(f"empty observation file: {file_path}")
+
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ParseError(f"cannot decode {file_path} as UTF-8: {exc}") from exc
+
+    if ext == ".json":
+        observations = parse_usgs_json(text)
+    else:
+        observations = []
+        for line_no, raw_line in enumerate(text.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            try:
+                observations.append(parse_log_line(raw_line))
+            except ParseError as exc:
+                raise ParseError(f"{file_path}:{line_no}: {exc}") from exc
+
+    if not observations:
+        raise ParseError(f"no observations found in {file_path}")
+
+    return sorted(observations, key=lambda obs: (obs.sensor_id, obs.timestamp))
+
+
 def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
                  min_deviation: float) -> dict[int, str]:
     """Hampel filter: finds values far from the median of their neighbours.
@@ -296,7 +345,10 @@ def clean_observations(
             rejected.append(f"{label}: value {obs.value} outside [{min_value}, {max_value}]")
             continue
         if obs.timestamp.utcoffset() != timedelta(0):
-            obs = dataclasses.replace(obs, timestamp=stamp)
+            try:
+                obs = dataclasses.replace(obs, timestamp=stamp)
+            except TypeError:
+                obs = Observation(stamp, obs.sensor_id, obs.value, obs.status)
         kept.append(obs)
     spikes = _find_spikes(kept, window, n_sigmas, min_deviation)
     for index in sorted(spikes):
