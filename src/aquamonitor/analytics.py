@@ -5,7 +5,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from aquamonitor.domain import Observation, Period, Series
+from aquamonitor.domain import ForecastResult, Observation, Period, Series
 
 if TYPE_CHECKING:  # only for annotations: matplotlib is imported when a plot is built
     from matplotlib.axes import Axes
@@ -151,7 +151,7 @@ def styled_figure(title: str, xlabel: str, ylabel: str) -> tuple["Figure", "Axes
 
 def make_time_series_figure(
     series: Series,
-    forecast: list[tuple[datetime, float]] | None = None,
+    forecast: ForecastResult | list[tuple[datetime, float]] | None = None,
     unit: str = "m",
 ) -> "Figure":
     """Build a line plot of the observed levels and, optionally, the forecast.
@@ -162,11 +162,11 @@ def make_time_series_figure(
 
     Args:
         series (Series): Observed levels.
-        forecast (list[tuple[datetime, float]] | None): Forecast points (time, level).
+        forecast: Forecast points as (time, level) pairs or a ForecastResult with bounds.
         unit (str): Unit for the y axis label.
 
     Returns:
-        Figure: The plot with the "Observed" line and, if given, the "Forecast" line.
+        Figure: Observed levels, optional forecast line and band when bounds are available.
 
     Raises:
         ValueError: If the series has no known values.
@@ -180,10 +180,25 @@ def make_time_series_figure(
     times: Any = [obs.timestamp for obs in observations]
     ax.plot(times, [math.nan if obs.value is None else obs.value for obs in observations],
             color=PLOT_STYLE["observed_color"], label="Observed")
+    if isinstance(forecast, ForecastResult):
+        result = forecast
+        forecast = list(zip(result.timestamps, result.values))
+    else:
+        result = None
+
     if forecast:
         forecast_times: Any = [moment for moment, _ in forecast]
         ax.plot(forecast_times, [value for _, value in forecast],
                 color=PLOT_STYLE["forecast_color"], linestyle="--", label="Forecast")
+        if result is not None and result.lower is not None and result.upper is not None:
+            ax.fill_between(
+                forecast_times,
+                result.lower,
+                result.upper,
+                color=PLOT_STYLE["forecast_color"],
+                alpha=0.2,
+                label="Confidence band",
+            )
     ax.legend()
     fig.autofmt_xdate()
     return fig
