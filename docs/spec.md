@@ -389,11 +389,16 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   RMSE and MAE in `unit`, MAPE in percent, R2 without a unit, `NaN` shown as `-`.
 
 Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
-* `make_time_series_figure(series: Series, forecast: list[tuple[datetime, float]] | None = None, unit: str = "m")
-  -> Figure` — the same plot as `build_time_series_plot`, returned instead of saved; the lines are labelled
-  `"Observed"` and `"Forecast"`.
+* `make_time_series_figure(series: Series, forecast: ForecastResult | list[tuple[datetime, float]] | None = None,
+  unit: str = "m") -> Figure` — returns a chart with the `"Observed"` line and, when given a forecast, the
+  `"Forecast"` line. Since week 8, it also accepts a `ForecastResult` and shades the area between `lower`
+  and `upper` when both are available. The shaded area is labelled `"Confidence band"`.
 * `make_level_histogram_figure(series: Series, bins: int = 20, unit: str = "m") -> Figure` — the same histogram as
   `build_level_histogram`, returned instead of saved.
+* `make_time_series_figure(series: Series, forecast: ForecastResult | list[tuple[datetime, float]] | None = None,
+  unit: str = "m") -> Figure` — returns a chart with the `"Observed"` line and, when given a forecast, the
+  `"Forecast"` line. Since week 8, it also accepts a `ForecastResult` and shades the area between `lower`
+  and `upper` when both are available. The shaded area is labelled `"Confidence band"`.
 * Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
   keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
 
@@ -455,8 +460,10 @@ Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
 * `MainPresenter(view, run_in_background=run_now, api=services, data_dir=None)` — `on_load()` checks the input,
   downloads the period with `services.fetch_to_file` in a background thread and loads it with
   `services.load_series`; `on_forecast()` calls `services.run_forecast` and shows `describe_forecast`.
-  After loading and after a forecast it shows the chart `analytics.make_time_series_figure` (observed, then
-  observed + forecast) with `view.show_chart(figure)` and the alarm panel with `view.show_alerts(...)`.
+   After loading, the chart shows observed levels. After a forecast, the presenter passes
+  the full `ForecastResult` to `analytics.make_time_series_figure`, so the chart shows
+  observed levels, the forecast line and a confidence band when both bounds are available.
+  It displays the chart with `view.show_chart(figure)` and the alarm panel with `view.show_alerts(...)`.
   `HydroError`, `ValueError` and `OSError` are shown as messages, the window keeps working. It does not
   import tkinter, so tests use a fake view.
 * `parse_inputs(site, start, end, horizon, today=None) -> tuple[str, str, float]` — site number (8–15 digits),
