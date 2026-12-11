@@ -295,6 +295,21 @@ Added in week 6 (role C):
   forecast with NaN or infinity raises `ValueError`.
 
 
+Added in week 5 (role C):
+* `moving_average`, `moving_median` and `moving_std` are vectorized with NumPy (`numpy` is allowed in `core.py`
+  only, rule 4). Input and output stay `list[float]`: the result has plain Python `float`s, never NumPy types.
+  Windows, the start of the series (fewer than `window` points), results and errors are as before.
+* The results equal the pure Python ones up to floating-point rounding (about 1e-14), not bit for bit, so
+  compare them with a tolerance (`math.isclose`, `assertAlmostEqual`) and not with `==`.
+* `moving_average_pure`, `moving_median_pure` and `moving_std_pure` — the pure Python versions, kept as the
+  reference for tests and benchmarks; the other modules call the NumPy ones.
+* The input is validated by `_validate` with C-level calls for a plain list of `int` / `float`; the errors and their
+  messages are the same as before. Long series are processed in blocks of about 32 MB (`_BLOCK_ELEMENTS`).
+* Speed-up on 10^3-10^6 points (`bench_rolling.py`, window 10 and 100): average 5-16x, median 3.5-15x,
+  std 9-20x; the median gains least (10^6 points: 3.5x and 3.9x), std most (15x and 20x).
+  The cost is still O(n * window).
+
+
 ---
 
 ## 4. Analytics (`src/aquamonitor/analytics.py`)

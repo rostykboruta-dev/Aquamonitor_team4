@@ -4,10 +4,12 @@ import unittest
 
 from datetime import timedelta
 from functools import partial
+from unittest import mock
 from unittest.mock import patch
 
 import numpy as np
 
+from aquamonitor import core
 from aquamonitor.core import (
     FORECASTERS,
     ar_forecast,
@@ -21,8 +23,11 @@ from aquamonitor.core import (
     interpolation_error,
     linear_interpolate,
     moving_average,
+    moving_average_pure,
     moving_median,
+    moving_median_pure,
     moving_std,
+    moving_std_pure,
     naive_forecast,
     nearest_interpolate,
 )
@@ -32,7 +37,7 @@ from tests.helpers import SAMPLE, START, make_series, make_timestamps
 
 
 class TestRollingStats(unittest.TestCase):
-    """Tests for pure Python rolling statistics."""
+    """Tests for rolling statistics with hand-calculated values."""
 
     def test_moving_average_values(self) -> None:
         """Moving average uses partial windows at the start of the series."""
@@ -86,6 +91,111 @@ class TestRollingStats(unittest.TestCase):
             moving_median([1.0, None, 3.0], 2)
         with self.assertRaises(TypeError):
             moving_std([1.0, "a", 3.0], 2)
+
+
+class TestRollingNumpy(unittest.TestCase):
+    """The NumPy rolling statistics give the same result as the pure Python ones."""
+
+    PAIRS = (
+        (moving_average, moving_average_pure),
+        (moving_median, moving_median_pure),
+        (moving_std, moving_std_pure),
+    )
+
+    def assertSameSeries(self, actual: list[float], expected: list[float]) -> None:
+        self.assertEqual(len(actual), len(expected))
+        for got, want in zip(actual, expected):
+            self.assertTrue(math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-9), (got, want))
+
+    def test_pure_versions_keep_the_hand_calculated_values(self) -> None:
+        """The reference versions behave as before the vectorization."""
+        self.assertEqual(moving_average_pure([1, 2, 3, 4, 5], 3), [1.0, 1.5, 2.0, 3.0, 4.0])
+        self.assertEqual(moving_median_pure([5, 1, 3, 2, 4], 3), [5.0, 3.0, 3.0, 2.0, 3.0])
+        self.assertEqual(moving_std_pure([1, 3], 2)[0], 0.0)
+
+    def test_matches_pure_python_on_random_data(self) -> None:
+        """Short, long, tiny and huge windows, including a window longer than the series."""
+        for size in (1, 2, 3, 10, 57, 300):
+            for window in (1, 2, 3, 4, 5, 10, 49, 50, 400):
+                rnd = random.Random(size * 1000 + window)
+                values = [rnd.uniform(-100, 100) for _ in range(size)]
+                for fast, pure in self.PAIRS:
+                    with self.subTest(func=fast.__name__, size=size, window=window):
+                        self.assertSameSeries(fast(values, window), pure(values, window))
+
+    def test_start_of_the_series_with_non_zero_values(self) -> None:
+        """Partial windows must not be affected by the padding: a constant series stays constant."""
+        values = [100.0] * 20
+        for window in (1, 3, 7, 20, 50):
+            with self.subTest(window=window):
+                self.assertEqual(moving_average(values, window), values)
+                self.assertEqual(moving_median(values, window), values)
+                self.assertEqual(moving_std(values, window), [0.0] * 20)
+
+    def test_start_of_the_series_with_large_offset(self) -> None:
+        """Shifting the series by a constant shifts average and median and keeps std."""
+        rnd = random.Random(7)
+        base = [rnd.uniform(-1, 1) for _ in range(60)]
+        shifted = [x + 1000.0 for x in base]
+        for window in (3, 8, 30):
+            with self.subTest(window=window):
+                self.assertSameSeries(
+                    moving_average(shifted, window),
+                    [x + 1000.0 for x in moving_average(base, window)],
+                )
+                self.assertSameSeries(
+                    moving_median(shifted, window),
+                    [x + 1000.0 for x in moving_median(base, window)],
+                )
+                self.assertSameSeries(moving_std(shifted, window), moving_std(base, window))
+
+    def test_result_is_a_list_of_python_floats(self) -> None:
+        """Input and output stay plain lists; no NumPy types leak out."""
+        for fast, _ in self.PAIRS:
+            result = fast([1, 2, 3, 4.5], 2)
+            with self.subTest(func=fast.__name__):
+                self.assertIs(type(result), list)
+                self.assertTrue(all(type(x) is float for x in result))
+
+    def test_integers_and_mixed_numbers(self) -> None:
+        values = [1, 2, 3, 4.5, 10, -7, 0, 3]
+        for fast, pure in self.PAIRS:
+            with self.subTest(func=fast.__name__):
+                self.assertSameSeries(fast(values, 3), pure(values, 3))
+
+    def test_input_list_is_not_modified(self) -> None:
+        values = [3.0, 1.0, 2.0, 5.0]
+        for fast, _ in self.PAIRS:
+            fast(values, 3)
+        self.assertEqual(values, [3.0, 1.0, 2.0, 5.0])
+
+    def test_many_small_blocks_give_the_same_result(self) -> None:
+        """Blocks that split the series, also inside the start of the series."""
+        rnd = random.Random(1)
+        values = [rnd.random() for _ in range(300)]
+        with mock.patch.object(core, "_BLOCK_ELEMENTS", 40):
+            for window in (1, 4, 7, 25):
+                for fast, pure in self.PAIRS:
+                    with self.subTest(func=fast.__name__, window=window):
+                        self.assertSameSeries(fast(values, window), pure(values, window))
+
+    def test_errors_are_the_same_as_in_pure_python(self) -> None:
+        """Same exception type and message for every kind of bad input."""
+        bad_inputs = (
+            ([1.0], 0), ([1.0], -1), ([1.0], True), ([1.0], 2.5), ([], 3),
+            ([1.0, None], 2), ([1.0, True], 2), (["a"], 1),
+            ([1.0, math.nan], 2), ([math.inf], 1), ([-math.inf, 1.0], 2),
+            ([None, math.nan], 1), ([math.nan, None], 1),
+        )
+        for fast, pure in self.PAIRS:
+            for values, window in bad_inputs:
+                with self.subTest(func=fast.__name__, values=values, window=window):
+                    with self.assertRaises(Exception) as fast_error:
+                        fast(values, window)
+                    with self.assertRaises(Exception) as pure_error:
+                        pure(values, window)
+                    self.assertIs(type(fast_error.exception), type(pure_error.exception))
+                    self.assertEqual(str(fast_error.exception), str(pure_error.exception))
 
 
 class TestInterpolation(unittest.TestCase):
