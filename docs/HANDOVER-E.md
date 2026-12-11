@@ -142,3 +142,45 @@ aquamonitor report --input tests/data/usgs_sample.json --plot levels.png
 python run_tests.py
 aquamonitor forecast --input tests/data/usgs_sample.json --horizon 1 --plot forecast.png
 ```
+
+---
+
+## Тиждень 5
+**Date:** 2026-12-11
+**Author:** Казбан Сергій
+
+## 1. Зроблено
+* Закрито пункт 1 спринту 2 ролі E — вікно tkinter у `ui.py` за схемою MVP (PR #36): `MainWindow` (вибір поста, дати «From» / «To», повзунок горизонту 1–48 год, кнопки «Load» і «Forecast», рядок стану, поле з результатом) і `MainPresenter`, який не знає tkinter, перевіряє введення (`parse_inputs`), завантажує дані через `services` у фоновому потоці й показує прогноз. Перевірено на живих даних USGS (2017 точок за 7 днів, прогноз на 12 год з метриками).
+* Запуск вікна: команда `aquamonitor-gui` (`[project.gui-scripts]`), а `python -m aquamonitor` без аргументів відкриває вікно, з аргументами — CLI (PR #36).
+* Залежності numpy, pandas і matplotlib у `pyproject.toml`, тож `pip install .` ставить усе однією командою; README оновлено (PR #34).
+* Перевірка типів mypy: налаштування в `pyproject.toml` і крок у CI (PR #35).
+* Таблиця ротації ролей на тижні 5–8 у README (PR #31).
+* 9 нових тестів у `tests/test_ui.py` (без екрана, з `FakeView`), зокрема на погані дані введення й помилку мережі.
+
+## 2. Рефакторинг
+* Щоб mypy проходив без винятків, виправлено типи в чужих модулях без зміни логіки (PR #35): у `core.py` — функція `_value_at` для значень відомих точок в інтерполяції і власна медіана кроку в `_median_step` (`statistics.median` за типами не приймає `timedelta`, результат той самий); у `dataio.py` — `_find_spikes` зберігає пари (індекс, значення). Навіщо: перевірка типів — бонусний пункт курсу, а без цих правок CI був би червоним. Власники модулів (Бачинський, Антоняк) — рецензенти PR.
+* `__main__.py` тепер вибирає вікно або CLI й імпортує tkinter лише для вікна.
+
+## 3. Не зроблено
+* Графік у вікні й панель рівня тривоги — пункт 2 спринту 2 (картка тижня 6).
+* Борги спринту 1: `@retry(n)`, `@cached`, `level_range` з конфігурації; заміна тимчасового `_read_observations` у `services.py` після злиття `dataio.read_observations` (PR #37) — окрема картка тижня 6.
+
+## 4. Проблеми
+* tkinter можна викликати лише з потоку вікна: перший варіант (`root.after` з фонового потоку) падав з «main thread is not in main loop». Тепер фоновий потік кладе результат у чергу, а вікно перевіряє її через `root.after` (`thread_runner`).
+* `Series.__getitem__` повертає `Observation | Series`, тож для mypy зручніше брати `list(series)[-1]`.
+
+## 5. Далі
+* Тиждень 6 (роль E): вбудувати графік «факт + прогноз» через `FigureCanvasTkAgg` і `analytics.make_time_series_figure` і додати панель рівня тривоги з кольоровим підсвічуванням на основі `Threshold` з ролі A (картка A тижня 6).
+* Борги ролі E — окрема картка тижня 6.
+
+## 6. Обережно
+* `MainPresenter` не повинен імпортувати чи викликати tkinter — тоді тести працюють без екрана й у CI. Усе, що малює, — лише в `MainWindow`; `messagebox` теж тільки там.
+* У тестах передавайте `run_in_background=run_now` (або залиште за замовчуванням) і фейковий `api`, щоб не ходити в мережу.
+* Завантажений JSON пишеться в тимчасову теку (`aquamonitor_<site>.json`).
+
+## 7. Як запустити
+```powershell
+python -m pip install -e .
+python -m aquamonitor
+python -m unittest tests.test_ui -v
+```
