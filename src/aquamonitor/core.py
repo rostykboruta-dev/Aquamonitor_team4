@@ -3,10 +3,42 @@ from bisect import bisect_left
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
+import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
+
 from aquamonitor.domain import MissingDataError, Observation, Series
 
 
 # --- Input checks ---
+
+def _checked_array(values: list[float], window: int) -> np.ndarray:
+    """Validate rolling-statistics arguments and return values as a float64 array.
+
+    The common case (a list of plain int and float) is checked in C-level
+    calls; any other content goes through the slow loop, which finds the
+    first bad item and raises the precise error.
+
+    Raises:
+        ValueError: If window is not a positive integer, values is empty or
+            has NaN or infinity.
+        TypeError: If values contains non-numeric items (including None).
+    """
+    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+        raise ValueError("window must be an integer greater than 0.")
+    if not len(values):
+        raise ValueError("values must not be empty.")
+    if set(map(type, values)) <= {int, float}:
+        array = np.array(values, dtype=np.float64)
+        if not np.isfinite(array).all():
+            raise ValueError("values must be finite numbers (no NaN or infinity).")
+        return array
+    for value in values:
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            raise TypeError("values must contain only numbers (no None).")
+        if not math.isfinite(value):
+            raise ValueError("values must be finite numbers (no NaN or infinity).")
+    return np.array(values, dtype=np.float64)
+
 
 def _validate(values: list[float], window: int) -> None:
     """Validate rolling-statistics arguments.
@@ -16,15 +48,7 @@ def _validate(values: list[float], window: int) -> None:
             has NaN or infinity.
         TypeError: If values contains non-numeric items (including None).
     """
-    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
-        raise ValueError("window must be an integer greater than 0.")
-    if not values:
-        raise ValueError("values must not be empty.")
-    for value in values:
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            raise TypeError("values must contain only numbers (no None).")
-        if not math.isfinite(value):
-            raise ValueError("values must be finite numbers (no NaN or infinity).")
+    _checked_array(values, window)
 
 
 def _check_horizon(horizon: int) -> None:
@@ -79,8 +103,82 @@ def _rolling(
     ]
 
 
+# --- Vectorized rolling statistics (NumPy) ---
+
+# Upper bound of elements in one temporary 2-D block (about 32 MB of float64),
+# so memory stays flat for long series and wide windows.
+_BLOCK_ELEMENTS = 1 << 22
+
+
+def _blocks(array: np.ndarray, window: int, pad: float):
+    """Yield (start, stop, rows, count) blocks of trailing windows.
+
+    `rows` is a 2-D view: row i is the window ending at position start + i,
+    padded on the left with `pad` where fewer than `window` points exist yet.
+    `count` holds the number of real points in each row.
+    """
+    size = array.size
+    padded = np.concatenate((np.full(window - 1, pad), array))
+    view = sliding_window_view(padded, window)
+    step = max(1, _BLOCK_ELEMENTS // window)
+    for start in range(0, size, step):
+        stop = min(start + step, size)
+        count = np.minimum(np.arange(start + 1, stop + 1), window)
+        yield start, stop, view[start:stop], count
+
+
+def _fast_mean(array: np.ndarray, window: int) -> np.ndarray:
+    result = np.empty(array.size)
+    for start, stop, rows, count in _blocks(array, window, 0.0):
+        result[start:stop] = rows.sum(axis=1) / count
+    return result
+
+
+def _fast_median(array: np.ndarray, window: int) -> np.ndarray:
+    result = np.empty(array.size)
+    for start, stop, rows, count in _blocks(array, window, math.inf):
+        if start >= window - 1:  # only full windows: partial sort is enough
+            low_at, high_at = (window - 1) // 2, window // 2
+            part = np.partition(rows, sorted({low_at, high_at}), axis=1)
+            low, high = part[:, low_at], part[:, high_at]
+            odd = window % 2 == 1
+        else:  # padding (inf) sorts to the end, so the first `count` are real
+            ordered = np.sort(rows, axis=1)
+            index = np.arange(stop - start)
+            low = ordered[index, (count - 1) // 2]
+            high = ordered[index, count // 2]
+            odd = count % 2 == 1
+        result[start:stop] = np.where(odd, low, (low + high) / 2)
+    return result
+
+
+def _fast_std(array: np.ndarray, window: int) -> np.ndarray:
+    result = np.empty(array.size)
+    columns = np.arange(window)
+    for start, stop, rows, count in _blocks(array, window, 0.0):
+        deviation = rows - (rows.sum(axis=1) / count)[:, None]
+        if start < window - 1:  # zero the padding so it does not count
+            deviation[columns[None, :] < (window - count)[:, None]] = 0.0
+        variance = np.einsum("ij,ij->i", deviation, deviation) / np.maximum(count - 1, 1)
+        result[start:stop] = np.where(count > 1, np.sqrt(variance), 0.0)
+    return result
+
+
+def _vectorized(
+        values: list[float],
+        window: int,
+        stat: Callable[[np.ndarray, int], np.ndarray],
+) -> list[float]:
+    """Validate, run a NumPy statistic and return a list of Python floats."""
+    array = _checked_array(values, window)
+    return stat(array, min(window, array.size)).tolist()
+
+
 def moving_average(values: list[float], window: int) -> list[float]:
-    """Calculate the moving average of a series.
+    """Calculate the moving average of a series (NumPy).
+
+    Same result as moving_average_pure (up to floating-point rounding),
+    but computed with NumPy.
 
     Args:
         values: Numeric time series values.
@@ -93,11 +191,13 @@ def moving_average(values: list[float], window: int) -> list[float]:
         ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
-    return _rolling(values, window, _mean)
+    return _vectorized(values, window, _fast_mean)
 
 
 def moving_median(values: list[float], window: int) -> list[float]:
-    """Calculate the moving median of a series.
+    """Calculate the moving median of a series (NumPy).
+
+    Same result as moving_median_pure, but computed with NumPy.
 
     Args:
         values: Numeric time series values.
@@ -110,13 +210,14 @@ def moving_median(values: list[float], window: int) -> list[float]:
         ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
-    return _rolling(values, window, _median)
+    return _vectorized(values, window, _fast_median)
 
 
 def moving_std(values: list[float], window: int) -> list[float]:
-    """Calculate the moving sample standard deviation of a series.
+    """Calculate the moving sample standard deviation of a series (NumPy).
 
     Uses Bessel's correction (N - 1); a window of one element gives 0.0.
+    Same result as moving_std_pure (up to floating-point rounding).
 
     Args:
         values: Numeric time series values.
@@ -129,6 +230,23 @@ def moving_std(values: list[float], window: int) -> list[float]:
         ValueError: If window is invalid, values is empty or has NaN or infinity.
         TypeError: If values contains non-numeric items.
     """
+    return _vectorized(values, window, _fast_std)
+
+
+# --- Pure Python reference versions (for tests and benchmarks) ---
+
+def moving_average_pure(values: list[float], window: int) -> list[float]:
+    """Moving average in pure Python; the reference for moving_average."""
+    return _rolling(values, window, _mean)
+
+
+def moving_median_pure(values: list[float], window: int) -> list[float]:
+    """Moving median in pure Python; the reference for moving_median."""
+    return _rolling(values, window, _median)
+
+
+def moving_std_pure(values: list[float], window: int) -> list[float]:
+    """Moving sample standard deviation in pure Python; the reference for moving_std."""
     return _rolling(values, window, _sample_std)
 
 
