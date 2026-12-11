@@ -18,6 +18,10 @@ dependencies = [
 [project.scripts]
 aquamonitor = "aquamonitor.cli:main"
 
+# A window program: on Windows it starts without a console window.
+[project.gui-scripts]
+aquamonitor-gui = "aquamonitor.ui:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
