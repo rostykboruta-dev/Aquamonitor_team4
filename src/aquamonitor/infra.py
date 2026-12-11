@@ -7,13 +7,17 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
-from typing import Any
+from typing import Any, ParamSpec, TypeVar
+
+P = ParamSpec("P")
+R = TypeVar("R")
 
 logger = logging.getLogger("aquamonitor")
 
 CONFIG_SECTION = "aquamonitor"
 
 # --- Logging ---
+
 
 def setup_logging(log_filename: str = "aquamonitor.log") -> None:
     """Configure logging to write INFO and higher messages to a file.
@@ -29,7 +33,9 @@ def setup_logging(log_filename: str = "aquamonitor.log") -> None:
         force=True,
     )
 
+
 # --- Decorators ---
+
 
 def timed(func: Callable[..., Any]) -> Callable[..., Any]:
     """Log the execution time of the decorated function."""
@@ -60,7 +66,120 @@ def log_call(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
+def retry(
+    attempts: int,
+    *,
+    delay: float = 0.0,
+    exceptions: tuple[type[BaseException], ...] = (Exception,),
+) -> Callable[[Callable[P, R]], Callable[P, R]]:
+    """Retry a function up to `attempts` times when specified exceptions occur.
+
+    Args:
+        attempts: Total number of attempts (must be >= 1).
+        delay: Pause in seconds between attempts (must be >= 0).
+        exceptions: Exception types that trigger a retry.
+
+    Raises:
+        ValueError: If `attempts < 1` or `delay < 0`.
+    """
+    if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1:
+        raise ValueError(f"attempts must be an integer >= 1, got {attempts!r}.")
+    if (
+        isinstance(delay, bool)
+        or not isinstance(delay, (int, float))
+        or not math.isfinite(delay)
+        or delay < 0
+    ):
+        raise ValueError(f"delay must be a non-negative finite number, got {delay!r}.")
+
+    def decorator(func: Callable[P, R]) -> Callable[P, R]:
+        @functools.wraps(func)
+        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+            for attempt in range(1, attempts + 1):
+                try:
+                    return func(*args, **kwargs)
+                except exceptions:
+                    if attempt == attempts:
+                        raise
+                    logger.warning(
+                        "%s failed on attempt %d/%d, retrying...",
+                        func.__name__,
+                        attempt,
+                        attempts,
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+            raise AssertionError("unreachable")
+
+        return wrapper
+
+    return decorator
+
+
+def cached(func: Callable[P, R]) -> Callable[P, R]:
+    """Cache function results in memory by positional and keyword arguments."""
+    cache: dict[tuple[Any, ...], R] = {}
+
+    def make_key(args: tuple[Any, ...], kwargs: dict[str, Any]) -> tuple[Any, ...] | None:
+        try:
+            kw_items = tuple(sorted(kwargs.items()))
+            key = (args, kw_items)
+            hash(key)
+            return key
+        except TypeError:
+            return None
+
+    @functools.wraps(func)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        key = make_key(args, kwargs)
+        if key is None:
+            return func(*args, **kwargs)
+        if key not in cache:
+            cache[key] = func(*args, **kwargs)
+        return cache[key]
+
+    def cache_clear() -> None:
+        cache.clear()
+
+    wrapper.cache_clear = cache_clear  # type: ignore[attr-defined]
+    return wrapper
+
+
 # --- Configuration ---
+
+
+def _parse_level_range(raw: Any) -> tuple[float, float] | None:
+    """Parse and validate `level_range` from config or dataclass field."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        parts = [part.strip() for part in raw.split(",")]
+        if len(parts) == 1:
+            parts = raw.split()
+        if len(parts) != 2:
+            raise ValueError(f"level_range must have two numbers, got {raw!r}.")
+        try:
+            low, high = float(parts[0]), float(parts[1])
+        except ValueError:
+            raise ValueError(f"level_range bounds must be numbers, got {raw!r}.") from None
+        pair: tuple[Any, Any] = (low, high)
+    elif isinstance(raw, (list, tuple)) and len(raw) == 2:
+        pair = (raw[0], raw[1])
+    else:
+        raise ValueError(f"level_range must be a pair of numbers or None, got {raw!r}.")
+
+    low_val, high_val = pair
+    for bound in (low_val, high_val):
+        if (
+            isinstance(bound, bool)
+            or not isinstance(bound, (int, float))
+            or not math.isfinite(bound)
+        ):
+            raise ValueError(f"level_range bounds must be finite numbers, got {raw!r}.")
+    if float(low_val) >= float(high_val):
+        raise ValueError(f"level_range minimum must be below maximum, got {raw!r}.")
+    return (float(low_val), float(high_val))
+
 
 @dataclass(frozen=True)
 class AppConfig:
@@ -70,15 +189,18 @@ class AppConfig:
         period: Period of `fetch` as an ISO 8601 duration, e.g. "P7D".
         group_by: Aggregation period of `report`: "day", "week" or "month".
         horizon: Forecast horizon of `forecast` in hours.
+        level_range: Optional `(minimum, maximum)` water level bounds for `LevelGauge`.
 
     Raises:
-        ValueError: If period or group_by is not a non-empty string, or horizon
-            is not a positive finite number (a bool is not a number).
+        ValueError: If period or group_by is not a non-empty string, horizon
+            is not a positive finite number (a bool is not a number), or
+            level_range is invalid.
     """
 
     period: str = "P7D"
     group_by: str = "day"
     horizon: float = 12.0
+    level_range: tuple[float, float] | None = None
 
     def __post_init__(self) -> None:
         for name in ("period", "group_by"):
@@ -86,10 +208,15 @@ class AppConfig:
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be a non-empty string, got {value!r}.")
         horizon = self.horizon
-        if (isinstance(horizon, bool) or not isinstance(horizon, (int, float))
-                or not math.isfinite(horizon) or horizon <= 0):
+        if (
+            isinstance(horizon, bool)
+            or not isinstance(horizon, (int, float))
+            or not math.isfinite(horizon)
+            or horizon <= 0
+        ):
             raise ValueError(f"horizon must be a positive number of hours, got {horizon!r}.")
         object.__setattr__(self, "horizon", float(horizon))
+        object.__setattr__(self, "level_range", _parse_level_range(self.level_range))
 
 
 def _read_settings(config_path: str) -> dict[str, Any]:
