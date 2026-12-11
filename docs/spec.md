@@ -153,6 +153,7 @@ When the code is merged, its owner moves the description into the section of tha
     in a `set` or as `dict` keys. A field cannot be changed after creation (`dataclasses.FrozenInstanceError`); a
     changed copy is made with `dataclasses.replace`.
   * `is_missing() -> bool` — returns `True` if `value is None`.
+  * `obs1 < obs2` (`__lt__`) — orders observations chronologically by `timestamp` (and `sensor_id` on a tie), so `sorted(...)` orders readings in time.
 * **`Series(sensor_id: str, observations: list[Observation] | None = None)`**
   * `add_observation(obs: Observation)` — checks `sensor_id` and that time strictly increases
     (`MissingDataError` for an earlier or a duplicate timestamp).
@@ -161,6 +162,7 @@ When the code is merged, its owner moves the description into the section of tha
   * `get_valid_observations() -> list[Observation]` — returns observations without missing values.
   * `count_missing() -> int` — returns number of missing values.
   * `len(series)` and `for obs in series` — number of observations and iteration in chronological order.
+  * `series[i]`, `series[a:b]`, `series1 == series2` and `repr(series)` — indexing returns an `Observation`, slicing returns a new `Series` (raising `MissingDataError` if a negative step breaks chronology), and equality compares `sensor_id` and observations.
 * **`ForecastResult`** — a frozen dataclass (rule 9): `sensor_id: str`, `model: str`, `timestamps: list[datetime]`,
   `values: list[float]`, `lower: list[float] | None = None`, `upper: list[float] | None = None`,
   `metrics: dict[str, float] | None = None`.
