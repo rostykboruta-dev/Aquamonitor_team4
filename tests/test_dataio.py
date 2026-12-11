@@ -1,4 +1,7 @@
 import json
+import os
+import tempfile
+import types
 import unittest
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -14,6 +17,7 @@ from aquamonitor.dataio import (
     parse_log_line,
     parse_usgs_json,
     read_observations,
+    stream_observations,
 )
 from aquamonitor.domain import HydroError, Observation, Series
 
@@ -331,6 +335,97 @@ class TestReadObservations(unittest.TestCase):
             with self.subTest(sample.name):
                 obs = read_observations(sample)
                 self.assertGreater(len(obs), 0)
+
+
+class TestStreamObservations(unittest.TestCase):
+
+    LINES = ["2026-10-18 12:00:00 | 01646500 | 3.72 | A",
+             "2026-10-18 12:15:00 | 01646500 | -- | P",
+             "2026-10-18 12:30:00 | 01646500 | 3.80 | E"]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, data: bytes, name: str = "station.log") -> str:
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def test_yields_every_line_in_file_order(self) -> None:
+        text = "\n".join([self.LINES[0], "", "   ", self.LINES[1], self.LINES[2]])
+        observations = list(stream_observations(self.write(text.encode("utf-8"))))
+
+        self.assertEqual(observations, [parse_log_line(line) for line in self.LINES])
+
+    def test_windows_line_ends_and_byte_order_mark(self) -> None:
+        data = b"\xef\xbb\xbf" + "\r\n".join(self.LINES).encode("utf-8") + b"\r\n"
+
+        self.assertEqual(list(stream_observations(self.write(data))),
+                         [parse_log_line(line) for line in self.LINES])
+
+    def test_is_a_lazy_generator(self) -> None:
+        path = self.write("\n".join(self.LINES).encode("utf-8"))
+        with patch("aquamonitor.dataio.parse_log_line", wraps=parse_log_line) as parse:
+            stream = stream_observations(path)
+            self.assertIsInstance(stream, types.GeneratorType)
+            self.assertEqual(parse.call_count, 0)
+
+            first = next(stream)
+            self.assertEqual(parse.call_count, 1)
+            stream.close()
+
+        self.assertEqual(first.value, 3.72)
+
+    def test_closing_early_releases_the_file(self) -> None:
+        path = self.write("\n".join(self.LINES).encode("utf-8"))
+        stream = stream_observations(path)
+        next(stream)
+        stream.close()
+
+        os.remove(path)  # Windows refuses to delete a file that is still open
+        self.assertFalse(os.path.exists(path))
+
+    def test_bad_line_raises_parse_error_with_its_number(self) -> None:
+        text = "\n".join([self.LINES[0], "", "garbage", self.LINES[2]])
+        stream = stream_observations(self.write(text.encode("utf-8")))
+
+        self.assertEqual(next(stream).value, 3.72)
+        with self.assertRaises(ParseError) as ctx:
+            next(stream)
+        self.assertIn("station.log:3:", str(ctx.exception))
+        self.assertIn("garbage", str(ctx.exception))
+
+    def test_comment_lines_are_skipped(self) -> None:
+        text = "\n".join(["# station 01646500", self.LINES[0], "  # checked", self.LINES[1]])
+
+        self.assertEqual(list(stream_observations(self.write(text.encode("utf-8")))),
+                         [parse_log_line(line) for line in self.LINES[:2]])
+
+    def test_gives_the_observations_of_read_observations(self) -> None:
+        text = "\n".join(["# log", self.LINES[2], "", self.LINES[0], self.LINES[1]])
+        path = Path(self.write(text.encode("utf-8")))
+
+        streamed = list(stream_observations(path))
+        self.assertEqual(sorted(streamed), read_observations(path))
+        self.assertEqual([obs.value for obs in streamed], [3.80, 3.72, None])
+
+    def test_missing_file_raises_parse_error_on_first_next(self) -> None:
+        stream = stream_observations(os.path.join(self.tmp.name, "absent.log"))
+
+        with self.assertRaisesRegex(ParseError, "cannot open"):
+            next(stream)
+
+    def test_text_that_is_not_utf8_raises_parse_error(self) -> None:
+        data = (self.LINES[0] + "\n").encode("utf-8") + b"\xff\xfe broken\n"
+        stream = stream_observations(self.write(data))
+
+        with self.assertRaisesRegex(ParseError, "cannot read"):
+            list(stream)
+
+    def test_empty_file_yields_nothing(self) -> None:
+        self.assertEqual(list(stream_observations(self.write(b""))), [])
 
 
 class TestCleanObservations(unittest.TestCase):

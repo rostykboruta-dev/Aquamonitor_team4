@@ -117,7 +117,7 @@ When the code is merged, its owner moves the description into the section of tha
 * `SensorError(HydroError)` — invalid sensor, observation, unit or value (including a value outside the allowed range).
 * `CalibrationError(SensorError)` — invalid calibration offset.
 * `MissingDataError(HydroError)` — chronology violation in a `Series` (an earlier or a duplicate timestamp).
-* `ThresholdError(HydroError)` — value out of critical limits (not raised yet, planned for the threshold model).
+* `ThresholdError(HydroError)` — invalid alarm threshold: limits that are not finite numbers or do not grow.
 
 ### Units
 * Project units: water level in **meters** (`m`), precipitation in millimeters (`mm`), temperature in `degC`.
@@ -172,6 +172,23 @@ When the code is merged, its owner moves the description into the section of tha
   * `metrics` maps names to numbers; NaN is allowed, because MAPE and R2 can be undefined. `None` means not evaluated.
   * Any invalid field raises `HydroError`, also in `dataclasses.replace`.
 
+### Alarm model (week 6, role A)
+* **`AlertLevel(IntEnum)`** — `NORMAL = 0`, `WATCH = 1`, `WARNING = 2`, `DANGER = 3`; the levels compare in this
+  order, so the highest level of several is `max(...)`.
+* **`Threshold(watch: float, warning: float, danger: float)`** — a frozen dataclass (rule 9): the levels from which
+  WATCH, WARNING and DANGER start, in the unit of the series (meters for water level). A value equal to a limit
+  already belongs to the higher level. Limits that are not finite numbers (`bool` is not a number) or do not grow
+  (`watch < warning < danger`) raise `ThresholdError`; numbers become `float`. The values for a gauge come from the
+  configuration (role E), `domain` has no defaults.
+  * `level_of(value: float | None) -> AlertLevel` — alert level of one value; a missing value is `NORMAL`.
+  * `evaluate(series: Series) -> list[AlertEvent]` — episodes of the series at WATCH or higher, in time order.
+    Consecutive known values at the same level form one event, a change of the level starts a new one; missing
+    values are skipped and do not split an event. A calm or empty series gives `[]`.
+* **`AlertEvent`** — a frozen dataclass: `sensor_id: str`, `level: AlertLevel`, `start: datetime`, `end: datetime`
+  (times of the first and the last observation of the episode), `peak: float` (the highest value in it).
+* The alarm panel of the window (role E) shows `threshold.level_of(...)` of the last value; `services.check_alerts`
+  (role E) returns `threshold.evaluate(series)`.
+
 ### Serialization
 * `SCHEMA_VERSION = 1`.
 * `to_dict() -> dict` of `Observation`, `Series` and `ForecastResult` returns plain values, ready for `json.dumps`.
@@ -204,6 +221,13 @@ When the code is merged, its owner moves the description into the section of tha
 * `fetch_usgs_json(site, parameter=GAUGE_HEIGHT, period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
 * `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
+* `stream_observations(path: str | os.PathLike[str]) -> Iterator[Observation]` — a generator over a station log: reads
+  the file line by line (UTF-8, a byte order mark is allowed) and yields `parse_log_line` of every line in file order,
+  unsorted, so the memory does not grow with the size of the file. Empty lines and `#` comments are skipped, as in
+  `read_observations`. The file is closed when the generator is exhausted or closed.
+  Nothing happens until the first `next()`: a file that cannot be opened or read, text that is not UTF-8 and a line
+  that is not in the log format raise `ParseError` from `next()` (`<file>:<line number>: ...` for a bad line); the
+  observations before a bad line have already been yielded. An empty file yields nothing.
 * `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. An observation that is not in UTC is replaced by a UTC copy made with `dataclasses.replace`; the input observations are not changed. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
@@ -250,6 +274,25 @@ Added in week 4 (role C):
   with `OverflowError`).
 * Convention of the module: functions that need time (gap filling, `hours_to_steps`, `forecast_timestamps`) take a
   `Series` or its timestamps; pure computations (rolling statistics, forecasts, metrics) take `list[float]`.
+
+Added in week 6 (role C):
+* `ols_forecast(values: list[float], horizon: int, window: int | None = None) -> list[float]` — a straight line
+  `a + b·t` fitted by ordinary least squares to the last `window` points (all when `None`) through the normal
+  equations `(XᵀX)·coef = Xᵀy` (`numpy.linalg.solve`), continued for `horizon` steps. Fewer than two points for the
+  fit raise `ValueError`. Registered as `"ols"`.
+* `ar_forecast(values: list[float], horizon: int, p: int = 3, rain: list[float] | None = None) -> list[float]` —
+  autoregression `level[t] = c + Σ φᵢ·level[t-i] + Σ γᵢ·rain[t-i]`, `i = 1..p`, fitted by least squares and run
+  step by step (each forecast point is a lag of the next one). Registered as `"ar"` (without rain).
+  * `rain` is an exogenous input aligned with `values` step by step (e.g. the `rain` column of
+    `analytics.merge_level_and_rain`). It must cover the history; amounts after it are the rain expected during the
+    forecast, and missing ones count as dry (`0.0`). Rain is bound with `functools.partial(ar_forecast, rain=...)`
+    (rule 7), so `evaluate_forecast` and `walk_forward` work unchanged: the rain after the cut is the "future" rain.
+  * `p` that is not a positive integer, a history of no more than `p` points, rain shorter than the history,
+    negative rain and NaN or infinity raise `ValueError`.
+* Both models solve the normal equations when the columns are independent; when they are not (a flat river makes
+  the lag columns equal to the intercept) or there are fewer rows than coefficients, `numpy.linalg.lstsq` gives the
+  solution with the smallest coefficients. NumPy stays inside `core.py`: the models return plain `float`s, and a
+  forecast with NaN or infinity raises `ValueError`.
 
 
 Added in week 5 (role C):
