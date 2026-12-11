@@ -1,9 +1,12 @@
+import codecs
+import csv
 import dataclasses
 import gzip
 import io
 import json
 import math
 import os
+import random
 import re
 import statistics
 import types
@@ -12,12 +15,14 @@ import urllib.parse
 import urllib.request
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO, Any
 
-from aquamonitor.domain import HydroError, Observation, SensorError, convert_units
+from aquamonitor.domain import (
+    SCHEMA_VERSION, ForecastResult, HydroError, Observation, SensorError, convert_units,
+)
 
 USGS_URL = "https://api.waterdata.usgs.gov/ogcapi/v1/collections/continuous/items"
 
@@ -587,3 +592,133 @@ def clean_observations(
         obs = kept[index]
         rejected.append(f"{obs.sensor_id} {obs.timestamp.isoformat()}: {spikes[index]}")
     return [obs for i, obs in enumerate(kept) if i not in spikes], rejected
+
+
+# --- Synthetic data (week 7) ---
+
+def generate_synthetic_observations(
+        start: datetime,
+        count: int = 7 * 96,
+        step_minutes: int = 15,
+        sensor_id: str = "SYN-0001-00065",
+        base: float = 1.5,
+        daily_amplitude: float = 0.2,
+        trend_per_day: float = 0.01,
+        noise: float = 0.02,
+        missing_share: float = 0.02,
+        outlier_share: float = 0.005,
+        seed: int | None = None,
+) -> list[Observation]:
+    """Generates a water level series (meters) when real data is not available.
+
+    level = base + trend + daily cycle + noise; some values are replaced by gaps
+    (None) and by outliers 1 m above or below, so cleaning and gap filling can be
+    shown on it. The same seed gives the same series.
+
+    Raises:
+        ValueError: If start has no time zone, count or step_minutes is not a
+            positive integer, noise is negative, or a share is outside [0, 1).
+    """
+    if start.tzinfo is None:
+        raise ValueError("start must contain time zone info.")
+    for name, number in (("count", count), ("step_minutes", step_minutes)):
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise ValueError(f"{name} must be a positive integer.")
+    if noise < 0 or not 0 <= missing_share < 1 or not 0 <= outlier_share < 1:
+        raise ValueError("noise must be >= 0 and the shares must be in [0, 1).")
+    rng = random.Random(seed)
+    observations = []
+    for i in range(count):
+        moment = start + timedelta(minutes=step_minutes * i)
+        days = i * step_minutes / 1440
+        level = (base + trend_per_day * days + daily_amplitude * math.sin(2 * math.pi * days)
+                 + rng.gauss(0, noise))
+        roll = rng.random()
+        if roll < missing_share + outlier_share and roll >= missing_share:
+            level += rng.choice((-1.0, 1.0))  # an outlier
+        value = None if roll < missing_share else round(level, 3)
+        observations.append(Observation(moment.astimezone(timezone.utc), sensor_id, value,
+                                        "Synthetic"))
+    return observations
+
+
+# --- Export of results (week 7) ---
+
+def _check_format(encoding: str, delimiter: str = ",", decimals: int = 0) -> None:
+    """Raises ValueError for an unknown encoding, a delimiter that is not one character
+    or negative decimals."""
+    try:
+        codecs.lookup(encoding)
+    except LookupError:
+        raise ValueError(f"unknown encoding {encoding!r}.") from None
+    if len(delimiter) != 1 or not isinstance(decimals, int) or decimals < 0:
+        raise ValueError("delimiter must be one character and decimals a non-negative integer.")
+
+
+def export_csv(observations: Iterable[Observation], path: str | os.PathLike[str],
+               encoding: str = "utf-8", delimiter: str = ",", decimals: int = 3) -> int:
+    """Writes observations to a CSV file: time (ISO, UTC), sensor_id, value, status.
+
+    A missing value or status is an empty cell; values have `decimals` digits.
+
+    Returns:
+        The number of written rows (without the header).
+
+    Raises:
+        ValueError: If the encoding is unknown, delimiter is not one character or
+            decimals is negative.
+        OSError: If the file cannot be written; UnicodeEncodeError if a text
+            cannot be written in the chosen encoding.
+    """
+    _check_format(encoding, delimiter, decimals)
+    rows = 0
+    with open(path, "w", encoding=encoding, newline="") as fh:
+        writer = csv.writer(fh, delimiter=delimiter)
+        writer.writerow(["time", "sensor_id", "value", "status"])
+        for obs in observations:
+            value = "" if obs.value is None else f"{obs.value:.{decimals}f}"
+            writer.writerow([obs.timestamp.astimezone(timezone.utc).isoformat(),
+                             obs.sensor_id, value, obs.status or ""])
+            rows += 1
+    return rows
+
+
+def export_forecast_csv(result: ForecastResult, path: str | os.PathLike[str],
+                        encoding: str = "utf-8", delimiter: str = ",", decimals: int = 3) -> int:
+    """Writes a forecast to a CSV file: time, value and, if present, lower and upper.
+
+    Returns the number of written rows; raises like export_csv.
+    """
+    _check_format(encoding, delimiter, decimals)
+    band = result.lower is not None and result.upper is not None
+    with open(path, "w", encoding=encoding, newline="") as fh:
+        writer = csv.writer(fh, delimiter=delimiter)
+        writer.writerow(["time", "value"] + (["lower", "upper"] if band else []))
+        for i, (moment, value) in enumerate(zip(result.timestamps, result.values)):
+            row = [moment.astimezone(timezone.utc).isoformat(), f"{value:.{decimals}f}"]
+            if result.lower is not None and result.upper is not None:
+                row += [f"{result.lower[i]:.{decimals}f}", f"{result.upper[i]:.{decimals}f}"]
+            writer.writerow(row)
+    return len(result.values)
+
+
+def export_json(observations: Iterable[Observation], path: str | os.PathLike[str],
+                encoding: str = "utf-8", indent: int | None = 2) -> int:
+    """Writes observations to a JSON file as {"schema_version", "observations": [...]}.
+
+    Every item is Observation.to_dict(), so Observation.from_dict reads it back;
+    non-Latin text is kept as is (ensure_ascii=False).
+
+    Returns:
+        The number of written observations.
+
+    Raises:
+        ValueError: If the encoding is unknown.
+        OSError: If the file cannot be written.
+    """
+    _check_format(encoding)
+    items = [obs.to_dict() for obs in observations]
+    with open(path, "w", encoding=encoding) as fh:
+        json.dump({"schema_version": SCHEMA_VERSION, "observations": items}, fh,
+                  ensure_ascii=False, indent=indent)
+    return len(items)
