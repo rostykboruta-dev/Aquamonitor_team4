@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timezone
 import io
 import unittest
@@ -7,6 +8,10 @@ import os
 import tempfile
 from typing import get_args
 
+from aquamonitor.analytics import (
+    lag_correlation, merge_level_and_rain, resample_frame, series_to_frame, smooth,
+)
+from tests.helpers import make_series
 from aquamonitor import analytics, domain
 from aquamonitor.analytics import (
     aggregate_by_period,
@@ -190,6 +195,66 @@ class TestPeriodFromDomain(unittest.TestCase):
                                              "L-01", 1.0)])
         with self.assertRaises(ValueError):
             aggregate_by_period(series, "year")  # type: ignore[arg-type]
+
+
+class TestPandasPipeline(unittest.TestCase):
+    """Week 5: time index, resample, rolling, merge of level and rain, lag correlation."""
+
+    def setUp(self) -> None:
+        # Rain falls for two hours every 37 hours; the river rises exactly 6 hours later.
+        self.rain_by_hour = [5.0 if h % 37 in (0, 1) else 0.0 for h in range(200)]
+        self.rain = make_series([(60 * h, v) for h, v in enumerate(self.rain_by_hour)], "R")
+        self.level = make_series(
+            [(60 * h, 1.0 + 0.1 * (self.rain_by_hour[h - 6] if h >= 6 else 0.0)) for h in range(200)],
+            "L",
+        )
+
+    def test_frame_has_a_utc_time_index_and_nan_for_gaps(self) -> None:
+        frame = series_to_frame(make_series([(0, 1.0), (5, None), (10, 3.0)]))
+
+        self.assertEqual(str(frame.index.tz), "UTC")
+        self.assertEqual(list(frame.columns), ["level"])
+        self.assertTrue(math.isnan(frame["level"].iloc[1]))
+
+    def test_resample_to_hours_and_days(self) -> None:
+        five_minutes = make_series([(5 * i, float(i)) for i in range(24)])  # two hours
+
+        hourly = resample_frame(series_to_frame(five_minutes), "1h")
+        daily = resample_frame(series_to_frame(five_minutes), "1D", how="sum")
+
+        self.assertEqual(hourly["level"].tolist(), [5.5, 17.5])
+        self.assertEqual(daily["level"].tolist(), [sum(range(24))])
+
+    def test_rolling_mean_over_three_hours(self) -> None:
+        hourly = series_to_frame(make_series([(60 * h, float(h)) for h in range(5)]))
+
+        self.assertEqual(smooth(hourly, "3h")["level"].tolist(), [0.0, 0.5, 1.0, 2.0, 3.0])
+
+    def test_merge_puts_level_and_rain_on_one_hourly_index(self) -> None:
+        table = merge_level_and_rain(self.level, self.rain)
+
+        self.assertEqual(list(table.columns), ["level", "rain"])
+        self.assertEqual(len(table), 200)
+        self.assertEqual(table["rain"].iloc[0], 5.0)
+        self.assertAlmostEqual(table["level"].iloc[6], 1.5)
+
+    def test_lag_correlation_finds_the_delay_of_the_river(self) -> None:
+        correlation = lag_correlation(self.level, self.rain, max_lag_hours=12)
+
+        self.assertEqual(sorted(correlation), list(range(13)))
+        self.assertEqual(max(correlation, key=lambda lag: correlation[lag]), 6)
+        self.assertAlmostEqual(correlation[6], 1.0)
+
+    def test_bad_data_raises_value_error(self) -> None:
+        for bad_lag in (-1, 2.5, True):
+            with self.subTest(bad_lag), self.assertRaises(ValueError):
+                lag_correlation(self.level, self.rain, max_lag_hours=bad_lag)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            series_to_frame(Series("S1"))
+        with self.assertRaises(ValueError):
+            resample_frame(series_to_frame(self.level), how="median")
+        with self.assertRaises(ValueError):
+            resample_frame(series_to_frame(self.level), rule="every hour")
 
 
 if __name__ == "__main__":

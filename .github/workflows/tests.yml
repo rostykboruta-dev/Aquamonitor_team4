@@ -39,9 +39,10 @@ jobs:
         run: aquamonitor --help
 
       # mypy is needed only here, so it is not in requirements.txt; settings are in pyproject.toml.
+      # pandas has no type hints of its own; pandas-stubs 2.2.3.* matches pandas 2.2.3.
       # The result does not depend on the Python that runs it, so one run is enough.
       - name: Type check (mypy)
         if: matrix.python-version == '3.13'
         run: |
-          pip install mypy==2.4.1
+          pip install mypy==2.4.1 pandas-stubs==2.2.3.250527
           mypy
