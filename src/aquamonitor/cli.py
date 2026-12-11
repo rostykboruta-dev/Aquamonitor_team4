@@ -1,9 +1,5 @@
 import argparse
-import configparser
-import json
-import os
 import sys
-from typing import Any
 
 from aquamonitor.analytics import (
     build_level_histogram,
@@ -20,49 +16,10 @@ from aquamonitor.core import (
 )
 from aquamonitor.dataio import clean_observations, fetch_usgs_json, parse_usgs_json
 from aquamonitor.domain import HydroError, Observation, Series
-from aquamonitor.infra import log_call, logger, setup_logging, timed
+from aquamonitor.infra import AppConfig, load_config, log_call, logger, setup_logging, timed
 
-CONFIG_SECTION = "aquamonitor"
-
-
-def load_config(config_path: str) -> dict[str, Any]:
-    """Read configuration parameters from a JSON or INI file.
-
-    A JSON file must hold one object with the settings at the top level.
-    An INI file keeps them in the [aquamonitor] section; values stay strings.
-    Both give the same flat dictionary, e.g. {"horizon": 12, "group_by": "day"}.
-
-    Args:
-        config_path (str): Path to the configuration file (.json or .ini).
-
-    Returns:
-        dict[str, Any]: Configuration settings; {} if the file does not exist.
-
-    Raises:
-        ValueError: If the extension is not .json or .ini, the JSON is broken
-            or is not an object, or the INI file is broken.
-    """
-    if not os.path.exists(config_path):
-        logger.warning("Configuration file %r not found, using defaults.", config_path)
-        return {}
-
-    if config_path.endswith(".json"):
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)  # JSONDecodeError is a ValueError
-        if not isinstance(data, dict):
-            raise ValueError(f"configuration {config_path!r} must be a JSON object.")
-        return data
-    if config_path.endswith(".ini"):
-        config = configparser.ConfigParser()
-        try:
-            config.read(config_path, encoding="utf-8")
-        except configparser.Error as exc:
-            raise ValueError(f"broken configuration {config_path!r}: {exc}") from exc
-        if not config.has_section(CONFIG_SECTION):
-            logger.warning("No [%s] section in %r, using defaults.", CONFIG_SECTION, config_path)
-            return {}
-        return dict(config[CONFIG_SECTION])
-    raise ValueError("Configuration format must be .json or .ini")
+# The defaults of the settings live in AppConfig; the help texts read them from here.
+DEFAULTS = AppConfig()
 
 
 def _read_text(path: str) -> str:
@@ -101,9 +58,9 @@ def _load_series(path: str, sensor_id: str | None) -> Series:
 
 @log_call
 @timed
-def _run_fetch(args: argparse.Namespace, config: dict[str, Any]) -> None:
+def _run_fetch(args: argparse.Namespace, config: AppConfig) -> None:
     """Download USGS data and save the JSON text to a file."""
-    period = args.period or config.get("period", "P7D")
+    period = args.period or config.period
     text = fetch_usgs_json(args.site, period=period)
     count = len(parse_usgs_json(text))
     with open(args.out, "w", encoding="utf-8") as f:
@@ -113,9 +70,9 @@ def _run_fetch(args: argparse.Namespace, config: dict[str, Any]) -> None:
 
 @log_call
 @timed
-def _run_report(args: argparse.Namespace, config: dict[str, Any]) -> None:
+def _run_report(args: argparse.Namespace, config: AppConfig) -> None:
     """Read a saved JSON file and print the summary report."""
-    group_by = args.group_by or config.get("group_by", "day")
+    group_by = args.group_by or config.group_by
     series = _load_series(args.input, args.sensor)
     print(generate_console_report(series, group_by))
     if args.plot:
@@ -125,9 +82,9 @@ def _run_report(args: argparse.Namespace, config: dict[str, Any]) -> None:
 
 @log_call
 @timed
-def _run_forecast(args: argparse.Namespace, config: dict[str, Any]) -> None:
+def _run_forecast(args: argparse.Namespace, config: AppConfig) -> None:
     """Fill gaps in a saved series and print a naive forecast for the horizon."""
-    hours = args.horizon if args.horizon is not None else float(config.get("horizon", 12))
+    hours = args.horizon if args.horizon is not None else config.horizon
     series = _load_series(args.input, args.sensor)
     values = linear_interpolate(series)
     stamps = series.timestamps()
@@ -163,14 +120,17 @@ def main() -> None:
 
     fetch_parser = subparsers.add_parser("fetch", help="Download USGS data to a file")
     fetch_parser.add_argument("--site", required=True, help="USGS site number, e.g. 01646500")
-    fetch_parser.add_argument("--period", help="ISO 8601 period, e.g. P7D (default P7D)")
+    fetch_parser.add_argument(
+        "--period", help=f"ISO 8601 period, e.g. P7D (default {DEFAULTS.period})"
+    )
     fetch_parser.add_argument("--out", required=True, help="Path to the output JSON file")
 
     forecast_parser = subparsers.add_parser("forecast", help="Forecast hydrological indicators")
     forecast_parser.add_argument("--input", required=True, help="Path to input file")
     forecast_parser.add_argument("--sensor", help="Sensor id if the file has several")
     forecast_parser.add_argument(
-        "--horizon", type=float, help="Forecast horizon in hours (default 12)"
+        "--horizon", type=float,
+        help=f"Forecast horizon in hours (default {DEFAULTS.horizon:g})",
     )
     forecast_parser.add_argument("--plot", help="Save the observed + forecast plot (PNG)")
 
@@ -179,7 +139,8 @@ def main() -> None:
     report_parser.add_argument("--sensor", help="Sensor id if the file has several")
     report_parser.add_argument("--plot", help="Save a histogram of levels (PNG)")
     report_parser.add_argument(
-        "--group-by", choices=["day", "week", "month"], help="Aggregation period (default day)"
+        "--group-by", choices=["day", "week", "month"],
+        help=f"Aggregation period (default {DEFAULTS.group_by})",
     )
 
     args = parser.parse_args()
