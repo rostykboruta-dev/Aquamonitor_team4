@@ -233,13 +233,14 @@ def _find_spikes(observations: list[Observation], window: int, n_sigmas: float,
     Returns:
         Index in `observations` -> reason for every spike.
     """
-    groups: dict[str, list[int]] = {}
+    groups: dict[str, list[tuple[int, float]]] = {}
     for index, obs in enumerate(observations):
         if obs.value is not None:
-            groups.setdefault(obs.sensor_id, []).append(index)
+            groups.setdefault(obs.sensor_id, []).append((index, obs.value))
     spikes: dict[int, str] = {}
-    for indexes in groups.values():
-        values = [observations[i].value for i in indexes]
+    for pairs in groups.values():
+        indexes = [index for index, _ in pairs]
+        values = [value for _, value in pairs]
         for pos, index in enumerate(indexes):
             near = values[max(0, pos - window): pos + window + 1]
             centre = statistics.median(near)
