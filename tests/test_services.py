@@ -10,12 +10,14 @@ from unittest.mock import patch
 
 from aquamonitor.dataio import ParseError
 from aquamonitor.domain import HydroError, Observation, Series
+from aquamonitor.infra import AppConfig
 from aquamonitor.services import (
     ForecastResult,
     LoadedSeries,
     build_report,
     fetch_to_file,
     load_series,
+    make_level_gauge,
     run_forecast,
 )
 
@@ -118,7 +120,7 @@ class TestFetchForecastAndReport(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         logging.disable(logging.CRITICAL)
         self.addCleanup(logging.disable, logging.NOTSET)
-        
+
     def test_fetch_to_file_writes_json_and_returns_count(self) -> None:
         sample_text = SAMPLE.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -177,6 +179,20 @@ class TestFetchForecastAndReport(unittest.TestCase):
             ForecastResult("S1", "naive", stamps, [1.0])
         with self.assertRaises(HydroError):
             ForecastResult("S1", "naive", stamps, [1.0, 1.1], lower=[1.2, 1.0], upper=[1.1, 1.2])
+
+
+class TestMakeLevelGauge(unittest.TestCase):
+    """level_range from the configuration reaches LevelGauge."""
+
+    def test_gauge_gets_level_range_from_config(self) -> None:
+        config = AppConfig(level_range=(0.0, 5.0))
+        gauge = make_level_gauge("L-01", config.level_range)
+
+        self.assertEqual(gauge.sensor_id, "L-01")
+        self.assertEqual(gauge.level_range, (0.0, 5.0))
+
+    def test_default_config_gives_gauge_without_range(self) -> None:
+        self.assertIsNone(make_level_gauge("L-01", AppConfig().level_range).level_range)
 
 
 if __name__ == "__main__":

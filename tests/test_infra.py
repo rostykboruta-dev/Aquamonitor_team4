@@ -7,7 +7,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from aquamonitor.infra import AppConfig, load_config, log_call, setup_logging, timed
+from aquamonitor.infra import (
+    AppConfig,
+    cached,
+    load_config,
+    log_call,
+    retry,
+    setup_logging,
+    timed,
+)
 
 LOGGER = "aquamonitor"
 
@@ -109,6 +117,105 @@ class TestDecoratorStack(unittest.TestCase):
         self.assertEqual(messages[2], "command failed")
 
 
+class TestRetry(unittest.TestCase):
+
+    def test_retries_until_success_and_keeps_metadata(self) -> None:
+        calls = 0
+
+        @retry(3, delay=0.0)
+        def flaky(x: int) -> int:
+            """Flaky docstring."""
+            nonlocal calls
+            calls += 1
+            if calls < 3:
+                raise TimeoutError("temporary")
+            return x * 10
+
+        self.assertEqual(flaky.__name__, "flaky")
+        self.assertEqual(flaky.__doc__, "Flaky docstring.")
+        self.assertEqual(flaky(2), 20)
+        self.assertEqual(calls, 3)
+
+    def test_reraises_after_exhausting_attempts(self) -> None:
+        calls = 0
+
+        @retry(2)
+        def always_fails() -> None:
+            nonlocal calls
+            calls += 1
+            raise ConnectionError("down")
+
+        with self.assertRaises(ConnectionError):
+            always_fails()
+
+        self.assertEqual(calls, 2)
+
+    def test_invalid_arguments_raise_value_error(self) -> None:
+        cases = [(0, 0.0), (-1, 0.0), (True, 0.0), (2, -0.1), (2, True), (2, math.nan)]
+        for attempts, delay in cases:
+            with self.subTest(attempts=attempts, delay=delay), self.assertRaises(ValueError):
+                retry(attempts, delay=delay)  # type: ignore[arg-type]
+
+    def test_other_exceptions_are_not_retried(self) -> None:
+        calls = 0
+
+        @retry(3, exceptions=(TimeoutError,))
+        def fails() -> None:
+            nonlocal calls
+            calls += 1
+            raise KeyError("no retry")
+
+        with self.assertRaises(KeyError):
+            fails()
+
+        self.assertEqual(calls, 1)
+
+    def test_sleeps_between_attempts(self) -> None:
+        @retry(3, delay=0.5)
+        def fails() -> None:
+            raise TimeoutError
+
+        with patch("aquamonitor.infra.time.sleep") as sleep, self.assertRaises(TimeoutError), \
+                self.assertLogs(LOGGER, level="WARNING"):
+            fails()
+
+        self.assertEqual(sleep.call_count, 2)
+        sleep.assert_called_with(0.5)
+
+
+class TestCached(unittest.TestCase):
+
+    def test_caches_calls_and_supports_cache_clear(self) -> None:
+        calls = 0
+
+        @cached
+        def compute(a: int, *, scale: int = 1) -> int:
+            nonlocal calls
+            calls += 1
+            return (a + 1) * scale
+
+        self.assertEqual(compute(2, scale=3), 9)
+        self.assertEqual(compute(2, scale=3), 9)
+        self.assertEqual(calls, 1)
+
+        compute.cache_clear()  # type: ignore[attr-defined]
+        self.assertEqual(compute(2, scale=3), 9)
+        self.assertEqual(calls, 2)
+
+    def test_unhashable_arguments_do_not_raise(self) -> None:
+        calls = 0
+
+        @cached
+        def inspect_list(items: list[int]) -> int:
+            nonlocal calls
+            calls += 1
+            return len(items)
+
+        self.assertEqual(inspect_list([1, 2]), 2)
+        self.assertEqual(inspect_list([1, 2]), 2)
+        self.assertEqual(calls, 2)
+
+
 class TestSetupLogging(unittest.TestCase):
 
     def setUp(self) -> None:
@@ -194,6 +301,19 @@ class TestAppConfig(unittest.TestCase):
             with self.subTest(kwargs), self.assertRaises(ValueError):
                 AppConfig(**kwargs)  # type: ignore[arg-type]
 
+    def test_level_range_defaults_to_none_and_becomes_a_float_tuple(self) -> None:
+        self.assertIsNone(AppConfig().level_range)
+        config = AppConfig(level_range=[0, 5])  # type: ignore[arg-type]
+
+        self.assertEqual(config.level_range, (0.0, 5.0))
+        self.assertIsInstance(config.level_range, tuple)
+
+    def test_invalid_level_range_raises_value_error(self) -> None:
+        bad = [(5, 0), (1, 1), (0, math.nan), (0, math.inf), (True, 2), (1, 2, 3), "1", "a, b"]
+        for level_range in bad:
+            with self.subTest(level_range), self.assertRaises(ValueError):
+                AppConfig(level_range=level_range)  # type: ignore[arg-type]
+
 
 class TestLoadConfig(unittest.TestCase):
     """load_config moved here from cli.py; every file type gives an AppConfig."""
@@ -267,6 +387,25 @@ class TestLoadConfig(unittest.TestCase):
             with self.subTest(name), self.assertRaises(ValueError):
                 load_config(path)
 
+
+    def test_level_range_is_read_from_json_and_ini(self) -> None:
+        cases = {"range.json": json.dumps({"level_range": [0.5, 4]}),
+                 "comma.ini": "[aquamonitor]\nlevel_range = 0.5, 4\n",
+                 "space.ini": "[aquamonitor]\nlevel_range = 0.5 4\n"}
+        for name, text in cases.items():
+            path = self.write(name, text)
+            with self.subTest(name):
+                self.assertEqual(load_config(path).level_range, (0.5, 4.0))
+
+    def test_bad_level_range_raises_value_error(self) -> None:
+        cases = {"reversed.json": '{"level_range": [5, 0]}',
+                 "one.json": '{"level_range": [1]}',
+                 "words.ini": "[aquamonitor]\nlevel_range = low, high\n",
+                 "nan.ini": "[aquamonitor]\nlevel_range = nan, 4\n"}
+        for name, text in cases.items():
+            path = self.write(name, text)
+            with self.subTest(name), self.assertRaises(ValueError):
+                load_config(path)
 
 if __name__ == "__main__":
     unittest.main()

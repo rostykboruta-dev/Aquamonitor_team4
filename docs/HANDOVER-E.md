@@ -184,3 +184,35 @@ python -m pip install -e .
 python -m aquamonitor
 python -m unittest tests.test_ui -v
 ```
+
+---
+
+## Тиждень 6
+**Date:** 2026-12-11
+**Author:** Бачинський Олег
+
+## 1. Зроблено
+* Закрито борги спринту 1 ролі E (картка T6):
+  * `@retry(attempts, *, delay, exceptions)` у `infra.py` — повторює виклик лише для вказаних винятків, між спробами пише попередження в лог і чекає `delay` секунд; некоректні `attempts`/`delay` дають `ValueError`.
+  * `@cached` — кеш у пам'яті за позиційними й іменованими аргументами, `cache_clear()`; з нехешованими аргументами функція просто викликається без кешу.
+  * `level_range` в `AppConfig`: JSON-список `[0.5, 4]` або INI-рядок `0.5, 4` / `0.5 4` перетворюється на `tuple[float, float]`; межі мають бути скінченними числами, мінімум менший за максимум. `services.make_level_gauge` створює `LevelGauge` з цим діапазоном.
+* Тимчасовий `_read_observations` у `services.py` замінено на `dataio.read_observations` (PR #37).
+* `retry` і `cached` типізовані через `ParamSpec`, сигнатури зберігаються для mypy.
+* 10 нових тестів у `tests/test_infra.py` і `tests/test_services.py`.
+
+## 2. Не зроблено
+* `make_level_gauge` ще ніде не викликається — підключення разом із панеллю рівня тривоги.
+* `@timed` і `@log_call` досі без `ParamSpec`.
+
+## 3. Проблеми
+* Якщо перевести `@timed`/`@log_call` на `ParamSpec`, mypy знаходить, що `cli.py` передає `group_by: str` у `build_report`, який чекає `Period`. Виправляти разом із перевіркою `group_by` на `"day"`/`"week"`/`"month"`.
+
+## 4. Обережно
+* `@retry` за замовчуванням повторює будь-який `Exception` — для мережі передавайте `exceptions=(ParseError,)` або вужчі типи, щоб не повторювати помилки в коді.
+* Порожнє `level_range =` в INI дає `ValueError`, а не `None`; щоб діапазону не було, просто не пишіть цей ключ.
+
+## 5. Як запустити
+```powershell
+python run_tests.py
+mypy
+```

@@ -1,6 +1,4 @@
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
 
 from aquamonitor.analytics import generate_console_report
 from aquamonitor.core import (
@@ -11,13 +9,12 @@ from aquamonitor.core import (
     linear_interpolate,
 )
 from aquamonitor.dataio import (
-    ParseError,
     clean_observations,
     fetch_usgs_json,
-    parse_log_line,
     parse_usgs_json,
+    read_observations,
 )
-from aquamonitor.domain import HydroError, Observation, Period, Series, ForecastResult
+from aquamonitor.domain import ForecastResult, HydroError, LevelGauge, Observation, Period, Series
 from aquamonitor.infra import log_call, logger, timed
 
 
@@ -36,30 +33,24 @@ class LoadedSeries:
     sensors: list[str]
 
 
-# --- File reading helpers ---
-
-def _read_observations(path: str) -> list[Observation]:
-    """Read observations from a .json or .log file.
-
-    Temporary helper until dataio.read_observations is merged.
-
-    Raises:
-        ParseError: If the file cannot be read, is empty or has an unknown extension.
-    """
-    file_path = Path(path)
-    suffix = file_path.suffix.lower()
-    if suffix not in {".json", ".log"}:
-        raise ParseError(f"unsupported file extension: {suffix or '<none>'}")
-    text = file_path.read_text(encoding="utf-8")
-    if not text.strip():
-        raise ParseError(f"input file is empty: {path}")
-    if suffix == ".json":
-        return parse_usgs_json(text)
-    observations: list[Observation] = []
-    for line in text.splitlines():
-        if line.strip():
-            observations.append(parse_log_line(line))
-    return observations
+def make_level_gauge(
+    sensor_id: str,
+    level_range: tuple[float, float] | None = None,
+    *,
+    name: str = "Level Gauge",
+    unit: str = "m",
+    calibration_offset: float = 0.0,
+    max_depth: float = 15.0,
+) -> LevelGauge:
+    """Create a LevelGauge configured with an optional level range."""
+    return LevelGauge(
+        sensor_id=sensor_id,
+        name=name,
+        unit=unit,
+        calibration_offset=calibration_offset,
+        max_depth=max_depth,
+        level_range=level_range,
+    )
 
 
 def _pick_series(observations: list[Observation], sensor_id: str | None) -> Series:
@@ -83,6 +74,7 @@ def _pick_series(observations: list[Observation], sensor_id: str | None) -> Seri
 
 # --- Application scenarios ---
 
+
 @log_call
 @timed
 def load_series(path: str, sensor_id: str | None = None) -> LoadedSeries:
@@ -98,8 +90,9 @@ def load_series(path: str, sensor_id: str | None = None) -> LoadedSeries:
     Raises:
         HydroError: If the file cannot be parsed, has no observations or the
             sensor selection is ambiguous or unknown.
+        OSError: If the file cannot be opened or read.
     """
-    raw = _read_observations(path)
+    raw = read_observations(path)
     sensors = sorted({obs.sensor_id for obs in raw})
     observations, rejected = clean_observations(raw)
     if rejected:
