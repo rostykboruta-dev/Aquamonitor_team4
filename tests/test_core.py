@@ -30,10 +30,27 @@ from aquamonitor.core import (
     moving_std_pure,
     naive_forecast,
     nearest_interpolate,
+    residual_confidence_band,
 )
 from aquamonitor.dataio import parse_usgs_json
 from aquamonitor.domain import MissingDataError, Series
 from tests.helpers import SAMPLE, START, make_series, make_timestamps
+
+
+class TestRollingBenchmark(unittest.TestCase):
+    def test_returns_one_row_per_size_and_statistic(self) -> None:
+        rows = core.benchmark_rolling((5, 12), window=3, repeats=2, seed=7)
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({row['statistic'] for row in rows}, {'average', 'median', 'std'})
+        self.assertEqual({row['size'] for row in rows}, {5, 12})
+        for row in rows:
+            self.assertGreaterEqual(row['python_seconds'], 0)
+            self.assertGreaterEqual(row['numpy_seconds'], 0)
+
+    def test_invalid_parameters(self) -> None:
+        for kwargs in ({'sizes': ()}, {'sizes': (0,)}, {'window': 0}, {'repeats': True}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                core.benchmark_rolling(**kwargs)
 
 
 class TestRollingStats(unittest.TestCase):
@@ -593,6 +610,30 @@ class TestArForecast(unittest.TestCase):
     def test_registered_by_name(self) -> None:
         self.assertIs(get_forecaster("ols"), ols_forecast)
         self.assertIs(get_forecaster("ar"), ar_forecast)
+
+class TestResidualConfidenceBand(unittest.TestCase):
+    """Tests for prediction bounds based on historical residuals."""
+
+    def test_uses_the_95th_percentile_of_absolute_residuals(self) -> None:
+        band = residual_confidence_band([30.0, 40.0], [-20.0, 0.0])
+
+        self.assertEqual(band, ([11.0, 21.0], [49.0, 59.0]))
+
+    def test_zero_residuals_give_bounds_equal_to_the_forecast(self) -> None:
+        predicted = [2.0, 3.0]
+
+        self.assertEqual(
+            residual_confidence_band(predicted, [0.0, 0.0]),
+            (predicted, predicted),
+        )
+
+    def test_fewer_than_two_residuals_give_no_band(self) -> None:
+        self.assertIsNone(residual_confidence_band([5.0], []))
+        self.assertIsNone(residual_confidence_band([5.0], [1.0]))
+
+    def test_non_finite_residual_raises_value_error(self) -> None:
+        with self.assertRaises(ValueError):
+            residual_confidence_band([5.0], [0.0, float("nan")])
 
 
 if __name__ == "__main__":

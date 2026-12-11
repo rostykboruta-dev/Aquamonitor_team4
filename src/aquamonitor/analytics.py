@@ -3,7 +3,7 @@ import math
 import pandas as pd
 from collections.abc import Callable
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from aquamonitor.domain import Observation, Period, Series
 
@@ -324,3 +324,125 @@ def lag_correlation(level: Series, rain: Series, max_lag_hours: int = 48) -> dic
     table = merge_level_and_rain(level, rain, "1h")
     return {lag: float(table["level"].corr(table["rain"].shift(lag)))
             for lag in range(max_lag_hours + 1)}
+
+
+# --- Seasonal profiles (week 6) ---
+# Several gauges are compared in one long table (one row per observation); groupby gives the
+# statistics of each gauge, pivot_table puts the gauges side by side by month or season.
+
+SEASONS = ("winter", "spring", "summer", "autumn")
+# Meteorological seasons of the northern hemisphere: December belongs to the winter.
+_SEASON_OF_MONTH = {month: SEASONS[(month % 12) // 3] for month in range(1, 13)}
+_MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+ProfileStat = Literal["mean", "median", "min", "max", "std", "count"]
+_PROFILE_STATS: tuple[str, ...] = get_args(ProfileStat)
+
+
+def stations_frame(series_list: list[Series]) -> pd.DataFrame:
+    """Put the observations of several gauges into one long table.
+
+    Columns: `sensor_id`, `time` (UTC), `level` (NaN for a gap), `month` (1-12) and
+    `season` ("winter", "spring", "summer", "autumn"; December is winter).
+
+    Raises:
+        ValueError: If there are no series, a series is empty or two series have
+            the same sensor_id.
+    """
+    if not series_list:
+        raise ValueError("no series given.")
+    ids = [series.sensor_id for series in series_list]
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"sensor ids must be different, got {ids}.")
+    frames = []
+    for series in series_list:
+        frame = series_to_frame(series).reset_index()
+        frame.insert(0, "sensor_id", series.sensor_id)
+        frames.append(frame)
+    table = pd.concat(frames, ignore_index=True)
+    table["month"] = table["time"].dt.month
+    table["season"] = pd.Categorical(table["month"].map(_SEASON_OF_MONTH),
+                                     categories=SEASONS, ordered=True)
+    return table
+
+
+def station_statistics(series_list: list[Series]) -> pd.DataFrame:
+    """Statistics of every gauge with groupby: one row per sensor_id.
+
+    Columns: `count` (known values), `missing`, `mean`, `std`, `min`, `median`, `max`;
+    a gauge without known values has NaN statistics.
+
+    Raises:
+        ValueError: As stations_frame.
+    """
+    table = stations_frame(series_list)
+    grouped = table.groupby("sensor_id")["level"]
+    stats = grouped.agg(["count", "mean", "std", "min", "median", "max"])
+    stats.insert(1, "missing", grouped.size() - stats["count"])
+    return stats
+
+
+def seasonal_profile(series_list: list[Series], by: str = "month",
+                     stat: ProfileStat = "mean") -> pd.DataFrame:
+    """Profile of the gauges by month or season with pivot_table.
+
+    Rows are the months (1-12) or the seasons that have data, in calendar order;
+    columns are the sensor ids; a cell is `stat` of the known levels.
+
+    Args:
+        series_list: The gauges to compare.
+        by: "month" or "season".
+        stat: "mean", "median", "min", "max", "std" or "count".
+
+    Raises:
+        ValueError: If `by` or `stat` is unknown, or as stations_frame.
+    """
+    if by not in ("month", "season"):
+        raise ValueError("by must be 'month' or 'season'.")
+    if stat not in _PROFILE_STATS:
+        raise ValueError(f"stat must be one of {', '.join(_PROFILE_STATS)}.")
+    table = stations_frame(series_list)
+    profile = pd.pivot_table(table, index=by, columns="sensor_id", values="level",
+                             aggfunc=stat, observed=True)
+    return profile.sort_index()
+
+
+def make_monthly_boxplot_figure(series: Series, unit: str = "m") -> "Figure":
+    """Build a boxplot of the levels by month (only months with known values).
+
+    Raises:
+        ValueError: If the series is empty or has no known values.
+    """
+    table = stations_frame([series]).dropna(subset=["level"])
+    if table.empty:
+        raise ValueError("series has no values to plot.")
+    months = sorted(table["month"].unique())
+    data = [table.loc[table["month"] == month, "level"].tolist() for month in months]
+    fig, ax = styled_figure(f"Water level by month, sensor {series.sensor_id}", "Month",
+                            f"Level, {unit}")
+    ax.boxplot(data, tick_labels=[_MONTH_NAMES[month - 1] for month in months])
+    return fig
+
+
+def make_lag_heatmap_figure(correlations: dict[str, dict[int, float]]) -> "Figure":
+    """Build a heatmap of correlations by lag: one row per name, one column per lag.
+
+    `correlations` maps a name (a gauge, a month) to the result of lag_correlation.
+    The colors go from -1 (blue) to 1 (red); NaN cells stay empty.
+
+    Raises:
+        ValueError: If there is nothing to draw (no names or no lags).
+    """
+    if not correlations or not any(correlations.values()):
+        raise ValueError("no correlations to plot.")
+    table = pd.DataFrame(correlations).T.sort_index(axis=1)
+    fig, ax = styled_figure("Correlation of level and rain by lag", "Lag, hours", "")
+    ax.grid(False)
+    image = ax.imshow(table.to_numpy(dtype=float), aspect="auto", cmap="RdBu_r",
+                      vmin=-1.0, vmax=1.0)
+    lags = [int(lag) for lag in table.columns]
+    step = max(1, len(lags) // 12)
+    ax.set_xticks(range(0, len(lags), step), [str(lag) for lag in lags[::step]])
+    ax.set_yticks(range(len(table.index)), [str(name) for name in table.index])
+    fig.colorbar(image, ax=ax, label="Correlation")
+    return fig

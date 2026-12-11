@@ -148,37 +148,39 @@ def cached(func: Callable[P, R]) -> Callable[P, R]:
 # --- Configuration ---
 
 
-def _parse_level_range(raw: Any) -> tuple[float, float] | None:
-    """Parse and validate `level_range` from config or dataclass field."""
+def _parse_growing_numbers(raw: Any, name: str, count: int) -> tuple[float, ...] | None:
+    """Parse `count` growing numbers of a setting such as `level_range`; None stays None.
+
+    Accepts a list or tuple (JSON, code) or a string "1, 2" or "1 2" (INI).
+
+    Raises:
+        ValueError: If there are not exactly `count` finite numbers (a bool is not a
+            number) or each number is not greater than the one before it.
+    """
     if raw is None:
         return None
     if isinstance(raw, str):
-        parts = [part.strip() for part in raw.split(",")]
-        if len(parts) == 1:
-            parts = raw.split()
-        if len(parts) != 2:
-            raise ValueError(f"level_range must have two numbers, got {raw!r}.")
+        parts = [part.strip() for part in raw.split(",")] if "," in raw else raw.split()
         try:
-            low, high = float(parts[0]), float(parts[1])
+            items: list[Any] = [float(part) for part in parts]
         except ValueError:
-            raise ValueError(f"level_range bounds must be numbers, got {raw!r}.") from None
-        pair: tuple[Any, Any] = (low, high)
-    elif isinstance(raw, (list, tuple)) and len(raw) == 2:
-        pair = (raw[0], raw[1])
+            raise ValueError(f"{name} must be numbers, got {raw!r}.") from None
+    elif isinstance(raw, (list, tuple)):
+        items = list(raw)
     else:
-        raise ValueError(f"level_range must be a pair of numbers or None, got {raw!r}.")
-
-    low_val, high_val = pair
-    for bound in (low_val, high_val):
+        raise ValueError(f"{name} must be {count} numbers or None, got {raw!r}.")
+    if len(items) != count:
+        raise ValueError(f"{name} must have {count} numbers, got {raw!r}.")
+    for item in items:
         if (
-            isinstance(bound, bool)
-            or not isinstance(bound, (int, float))
-            or not math.isfinite(bound)
+            isinstance(item, bool)
+            or not isinstance(item, (int, float))
+            or not math.isfinite(item)
         ):
-            raise ValueError(f"level_range bounds must be finite numbers, got {raw!r}.")
-    if float(low_val) >= float(high_val):
-        raise ValueError(f"level_range minimum must be below maximum, got {raw!r}.")
-    return (float(low_val), float(high_val))
+            raise ValueError(f"{name} must be finite numbers, got {raw!r}.")
+    if any(low >= high for low, high in zip(items, items[1:])):
+        raise ValueError(f"{name} must grow from left to right, got {raw!r}.")
+    return tuple(float(item) for item in items)
 
 
 @dataclass(frozen=True)
@@ -190,17 +192,20 @@ class AppConfig:
         group_by: Aggregation period of `report`: "day", "week" or "month".
         horizon: Forecast horizon of `forecast` in hours.
         level_range: Optional `(minimum, maximum)` water level bounds for `LevelGauge`.
+        alert_thresholds: Optional `(watch, warning, danger)` water levels in meters
+            from which the alarm levels of `domain.Threshold` start.
 
     Raises:
         ValueError: If period or group_by is not a non-empty string, horizon
             is not a positive finite number (a bool is not a number), or
-            level_range is invalid.
+            level_range or alert_thresholds is not a growing list of finite numbers.
     """
 
     period: str = "P7D"
     group_by: str = "day"
     horizon: float = 12.0
     level_range: tuple[float, float] | None = None
+    alert_thresholds: tuple[float, float, float] | None = None
 
     def __post_init__(self) -> None:
         for name in ("period", "group_by"):
@@ -216,7 +221,10 @@ class AppConfig:
         ):
             raise ValueError(f"horizon must be a positive number of hours, got {horizon!r}.")
         object.__setattr__(self, "horizon", float(horizon))
-        object.__setattr__(self, "level_range", _parse_level_range(self.level_range))
+        object.__setattr__(self, "level_range",
+                           _parse_growing_numbers(self.level_range, "level_range", 2))
+        object.__setattr__(self, "alert_thresholds",
+                           _parse_growing_numbers(self.alert_thresholds, "alert_thresholds", 3))
 
 
 def _read_settings(config_path: str) -> dict[str, Any]:

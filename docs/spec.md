@@ -99,10 +99,12 @@ When the code is merged, its owner moves the description into the section of tha
     with `fetch_usgs_json`, saves the JSON text to `out_path` and returns the number of
     records.
   * `run_forecast(series: Series, horizon_hours: float, model: str = "naive") -> ForecastResult`
-    — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
-    with `get_forecaster(model)`. `metrics` holds `evaluate_forecast` on the held-out last
-    points, or `None` when the series is not longer than the horizon. `horizon_hours <= 0`
-    raises `ValueError`.
+  — fills gaps with `linear_interpolate`, converts hours with `hours_to_steps` and forecasts
+  with `get_forecaster(model)`. It computes `metrics` on the last `steps` points held out
+  from the model fit. The same predictions give the residuals (observed minus predicted)
+  used to set `lower` and `upper`. Both bounds are `None` with fewer than two residuals.
+  If the series is no longer than the horizon, `metrics` is also `None`.
+  `horizon_hours <= 0` raises `ValueError`.
   * `build_report(series: Series, period: Period = "day") -> str` — returns
     `generate_console_report`.
   * `check_alerts(series, thresholds)` is added in sprint 2, after `Threshold` appears in
@@ -320,6 +322,14 @@ Added in week 6 (role C):
   forecast with NaN or infinity raises `ValueError`.
 
 
+Added in week 7 (role C):
+* `residual_confidence_band(predicted, residuals)` returns `(lower, upper)` as lists of floats,
+  or `None` when fewer than two residuals are available. It uses the NumPy 95th percentile of
+  the absolute residuals as the half-width at every forecast step.
+* An empty forecast or non-finite input or bounds raise `ValueError`. Non-numeric input
+  raises `TypeError`.
+
+
 Added in week 5 (role C):
 * `moving_average`, `moving_median` and `moving_std` are vectorized with NumPy (`numpy` is allowed in `core.py`
   only, rule 4). Input and output stay `list[float]`: the result has plain Python `float`s, never NumPy types.
@@ -328,6 +338,10 @@ Added in week 5 (role C):
   compare them with a tolerance (`math.isclose`, `assertAlmostEqual`) and not with `==`.
 * `moving_average_pure`, `moving_median_pure` and `moving_std_pure` — the pure Python versions, kept as the
   reference for tests and benchmarks; the other modules call the NumPy ones.
+* `benchmark_rolling(sizes=(1000, 10000, 100000, 1000000), window=10, repeats=1, seed=0)`
+  returns rows with `size`, `window`, `statistic`, `python_seconds`, `numpy_seconds` and `speedup`.
+  It measures the best duration across repetitions on identical seeded inputs, excluding data generation.
+  Invalid sizes, window or repeats raise `ValueError`. Timings depend on the machine.
 * The input is validated by `_validate` with C-level calls for a plain list of `int` / `float`; the errors and their
   messages are the same as before. Long series are processed in blocks of about 32 MB (`_BLOCK_ELEMENTS`).
 * Speed-up on 10^3-10^6 points (`bench_rolling.py`, window 10 and 100): average 5-16x, median 3.5-15x,
@@ -389,6 +403,25 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
 * Both raise `ValueError` like their `build_*` pairs. `build_*` now only call `make_*` and save the PNG, so the CLI
   keeps working; the tkinter window shows the `Figure` with `FigureCanvasTkAgg`.
 
+Added in week 6 (role D) — seasonal profiles and statistics of gauges (DataFrames stay in `analytics` and the
+notebook, rule 4):
+* `SEASONS = ("winter", "spring", "summer", "autumn")` — meteorological seasons of the northern hemisphere
+  (December, January, February are winter).
+* `stations_frame(series_list: list[Series]) -> DataFrame` — one long table of several gauges: columns
+  `sensor_id`, `time` (UTC), `level` (NaN for a gap), `month` (1–12), `season` (ordered category). No series, an
+  empty series or two series with the same `sensor_id` raise `ValueError`.
+* `station_statistics(series_list) -> DataFrame` — `groupby("sensor_id")`: `count` (known values), `missing`,
+  `mean`, `std`, `min`, `median`, `max`, one row per gauge.
+* `seasonal_profile(series_list, by: str = "month", stat: ProfileStat = "mean") -> DataFrame` — `pivot_table`
+  with the months (1–12) or seasons as rows in calendar order and the sensor ids as columns;
+  `ProfileStat = Literal["mean", "median", "min", "max", "std", "count"]`. Another `by` or `stat` raises
+  `ValueError`.
+* `make_monthly_boxplot_figure(series: Series, unit: str = "m") -> Figure` — a box of the levels for every month
+  with data; a series without known values raises `ValueError`.
+* `make_lag_heatmap_figure(correlations: dict[str, dict[int, float]]) -> Figure` — rows are the names (gauges,
+  months), columns the lags, a cell the correlation from `lag_correlation` (colors from -1 to 1, NaN stays empty);
+  nothing to draw raises `ValueError`.
+
 ---
 
 ## 5. Infrastructure and CLI (`src/aquamonitor/infra.py`, `cli.py`)
@@ -403,6 +436,10 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
   `group_by: str = "day"`, `horizon: float = 12.0` (hours). `period` and `group_by` must be
   non-empty strings and `horizon` a positive finite number (not `bool`), otherwise `ValueError`;
   an `int` horizon becomes `float`. A changed copy is made with `dataclasses.replace`.
+  `level_range: tuple[float, float] | None = None` (minimum, maximum for `LevelGauge`) and
+  `alert_thresholds: tuple[float, float, float] | None = None` (watch, warning, danger in meters
+  for `domain.Threshold`) come from a JSON list or an INI string `"1.5, 2.5, 3.5"`; the numbers
+  must be finite and grow, otherwise `ValueError`.
 * `load_config(config_path: str) -> AppConfig` (moved here from `cli.py`):
   * `.json` — one object with the settings at the top level; a JSON that is broken or is not an
     object raises `ValueError`.
@@ -443,13 +480,25 @@ Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
 * `MainPresenter(view, run_in_background=run_now, api=services, data_dir=None)` — `on_load()` checks the input,
   downloads the period with `services.fetch_to_file` in a background thread and loads it with
   `services.load_series`; `on_forecast()` calls `services.run_forecast` and shows `describe_forecast`.
+  After loading and after a forecast it shows the chart `analytics.make_time_series_figure` (observed, then
+  observed + forecast) with `view.show_chart(figure)` and the alarm panel with `view.show_alerts(...)`.
   `HydroError`, `ValueError` and `OSError` are shown as messages, the window keeps working. It does not
   import tkinter, so tests use a fake view.
 * `parse_inputs(site, start, end, horizon, today=None) -> tuple[str, str, float]` — site number (8–15 digits),
   USGS period `"YYYY-MM-DD/YYYY-MM-DD"` and horizon; a bad value raises `ValueError` with a message for the user
   (start not before end, end in the future, more than 366 days, horizon outside 1–48 h).
 * `thread_runner(root)` runs the download in a thread and returns its result to the window through
-  `root.after`. The plot in the window and the alarm panel come in the next weeks.
+  `root.after`.
+
+Chart and alarm panel (week 6, role E):
+* `MainPresenter(..., threshold: Threshold | None = None)`; `ui.main` builds the `Threshold` from
+  `AppConfig.alert_thresholds`, or passes `None` when they are not set.
+* `alert_indicators(series, threshold, forecast=None) -> list[Indicator]` — three indicators, no tkinter:
+  "Now" (`threshold.level_of` of the last known value), "Forecast peak" (of the highest forecast value)
+  and "Period" (the highest level of `threshold.evaluate(series)`). `Indicator(text, level)` is a frozen
+  dataclass; `level` is `None` when there is no value or no threshold.
+* `MainWindow` draws the `Figure` with `FigureCanvasTkAgg` to the right of the controls and colors each
+  indicator by `ALERT_COLORS` (grey unknown, green NORMAL, yellow WATCH, orange WARNING, red DANGER).
 
 Planned (week 3, role E):
 * `@retry(n)` for network errors in `fetch`, `@cached`; `level_range` for `LevelGauge` read from the configuration.
