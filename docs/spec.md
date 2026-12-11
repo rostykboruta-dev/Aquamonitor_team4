@@ -117,7 +117,7 @@ When the code is merged, its owner moves the description into the section of tha
 * `SensorError(HydroError)` — invalid sensor, observation, unit or value (including a value outside the allowed range).
 * `CalibrationError(SensorError)` — invalid calibration offset.
 * `MissingDataError(HydroError)` — chronology violation in a `Series` (an earlier or a duplicate timestamp).
-* `ThresholdError(HydroError)` — value out of critical limits (not raised yet, planned for the threshold model).
+* `ThresholdError(HydroError)` — invalid alarm threshold: limits that are not finite numbers or do not grow.
 
 ### Units
 * Project units: water level in **meters** (`m`), precipitation in millimeters (`mm`), temperature in `degC`.
@@ -171,6 +171,23 @@ When the code is merged, its owner moves the description into the section of tha
   * `lower` and `upper` are given together or not at all; `lower` greater than `upper` at any point is an error.
   * `metrics` maps names to numbers; NaN is allowed, because MAPE and R2 can be undefined. `None` means not evaluated.
   * Any invalid field raises `HydroError`, also in `dataclasses.replace`.
+
+### Alarm model (week 6, role A)
+* **`AlertLevel(IntEnum)`** — `NORMAL = 0`, `WATCH = 1`, `WARNING = 2`, `DANGER = 3`; the levels compare in this
+  order, so the highest level of several is `max(...)`.
+* **`Threshold(watch: float, warning: float, danger: float)`** — a frozen dataclass (rule 9): the levels from which
+  WATCH, WARNING and DANGER start, in the unit of the series (meters for water level). A value equal to a limit
+  already belongs to the higher level. Limits that are not finite numbers (`bool` is not a number) or do not grow
+  (`watch < warning < danger`) raise `ThresholdError`; numbers become `float`. The values for a gauge come from the
+  configuration (role E), `domain` has no defaults.
+  * `level_of(value: float | None) -> AlertLevel` — alert level of one value; a missing value is `NORMAL`.
+  * `evaluate(series: Series) -> list[AlertEvent]` — episodes of the series at WATCH or higher, in time order.
+    Consecutive known values at the same level form one event, a change of the level starts a new one; missing
+    values are skipped and do not split an event. A calm or empty series gives `[]`.
+* **`AlertEvent`** — a frozen dataclass: `sensor_id: str`, `level: AlertLevel`, `start: datetime`, `end: datetime`
+  (times of the first and the last observation of the episode), `peak: float` (the highest value in it).
+* The alarm panel of the window (role E) shows `threshold.level_of(...)` of the last value; `services.check_alerts`
+  (role E) returns `threshold.evaluate(series)`.
 
 ### Serialization
 * `SCHEMA_VERSION = 1`.

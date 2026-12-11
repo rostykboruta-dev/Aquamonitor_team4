@@ -2,6 +2,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
+from enum import IntEnum
 from typing import Any, Literal
 
 
@@ -22,7 +23,7 @@ class MissingDataError(HydroError):
 
 
 class ThresholdError(HydroError):
-    """Threshold violation error (not raised yet)."""
+    """Invalid alarm threshold (levels that are not numbers or not in order)."""
 
 
 # Aggregation period of a report: one row per day, ISO week or month.
@@ -649,6 +650,96 @@ class ForecastResult:
             upper=data.get("upper"),
             metrics=data.get("metrics"),
         )
+
+
+# --- Alarm model ---
+
+class AlertLevel(IntEnum):
+    """How dangerous a water level is; the levels compare in order (NORMAL < ... < DANGER)."""
+
+    NORMAL = 0
+    WATCH = 1
+    WARNING = 2
+    DANGER = 3
+
+
+@dataclass(frozen=True)
+class AlertEvent:
+    """One episode in which the level stayed at the same alert level (WATCH or higher).
+
+    Args:
+        sensor_id: Sensor of the series.
+        level: Alert level of the whole episode.
+        start: Time of the first observation at this level.
+        end: Time of the last observation at this level.
+        peak: Highest value in the episode, in the unit of the series.
+    """
+
+    sensor_id: str
+    level: AlertLevel
+    start: datetime
+    end: datetime
+    peak: float
+
+
+@dataclass(frozen=True)
+class Threshold:
+    """Levels from which WATCH, WARNING and DANGER start, in the unit of the series.
+
+    A value equal to a limit already belongs to the higher level.
+
+    Raises:
+        ThresholdError: If a limit is not a finite number (a bool is not a number)
+            or the limits do not grow: watch < warning < danger.
+    """
+
+    watch: float
+    warning: float
+    danger: float
+
+    def __post_init__(self) -> None:
+        limits = (self.watch, self.warning, self.danger)
+        if not all(_is_number(limit) and math.isfinite(limit) for limit in limits):
+            raise ThresholdError("threshold limits must be finite numbers.")
+        if not self.watch < self.warning < self.danger:
+            raise ThresholdError("threshold limits must grow: watch < warning < danger.")
+        for name, limit in zip(("watch", "warning", "danger"), limits):
+            object.__setattr__(self, name, float(limit))
+
+    def level_of(self, value: float | None) -> AlertLevel:
+        """Return the alert level of one value; a missing value (None) is NORMAL."""
+        if value is None or value < self.watch:
+            return AlertLevel.NORMAL
+        if value < self.warning:
+            return AlertLevel.WATCH
+        if value < self.danger:
+            return AlertLevel.WARNING
+        return AlertLevel.DANGER
+
+    def evaluate(self, series: Series) -> list[AlertEvent]:
+        """Return the episodes of the series at WATCH or higher, in time order.
+
+        Consecutive known values at the same level form one event; a change of the
+        level starts a new one. Missing values (None) are skipped and do not split
+        an event.
+        """
+        events: list[AlertEvent] = []
+        current: AlertEvent | None = None
+        for obs in series:
+            if obs.value is None:
+                continue
+            level = self.level_of(obs.value)
+            if current is not None and level == current.level:
+                current = AlertEvent(current.sensor_id, level, current.start, obs.timestamp,
+                                     max(current.peak, obs.value))
+                continue
+            if current is not None:
+                events.append(current)
+            current = (AlertEvent(series.sensor_id, level, obs.timestamp, obs.timestamp, obs.value)
+                       if level > AlertLevel.NORMAL else None)
+        if current is not None:
+            events.append(current)
+        return events
 
 
 def _check_coordinate(value: float | None, limit: float, name: str) -> float | None:
