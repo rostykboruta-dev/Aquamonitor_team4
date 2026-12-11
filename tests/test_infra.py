@@ -308,6 +308,19 @@ class TestAppConfig(unittest.TestCase):
         self.assertEqual(config.level_range, (0.0, 5.0))
         self.assertIsInstance(config.level_range, tuple)
 
+    def test_alert_thresholds_become_a_float_triple(self) -> None:
+        self.assertIsNone(AppConfig().alert_thresholds)
+        config = AppConfig(alert_thresholds=[1, 2, 3.5])  # type: ignore[arg-type]
+
+        self.assertEqual(config.alert_thresholds, (1.0, 2.0, 3.5))
+
+    def test_invalid_alert_thresholds_raise_value_error(self) -> None:
+        bad = [(1, 2), (1, 2, 3, 4), (3, 2, 1), (1, 1, 2), (1, 2, math.inf), (True, 2, 3),
+               "1, 2", "a b c", 5]
+        for thresholds in bad:
+            with self.subTest(thresholds), self.assertRaises(ValueError):
+                AppConfig(alert_thresholds=thresholds)  # type: ignore[arg-type]
+
     def test_invalid_level_range_raises_value_error(self) -> None:
         bad = [(5, 0), (1, 1), (0, math.nan), (0, math.inf), (True, 2), (1, 2, 3), "1", "a, b"]
         for level_range in bad:
@@ -396,6 +409,14 @@ class TestLoadConfig(unittest.TestCase):
             path = self.write(name, text)
             with self.subTest(name):
                 self.assertEqual(load_config(path).level_range, (0.5, 4.0))
+
+    def test_alert_thresholds_are_read_from_json_and_ini(self) -> None:
+        cases = {"alarm.json": json.dumps({"alert_thresholds": [1.5, 2.5, 3.5]}),
+                 "alarm.ini": "[aquamonitor]\nalert_thresholds = 1.5, 2.5, 3.5\n"}
+        for name, text in cases.items():
+            path = self.write(name, text)
+            with self.subTest(name):
+                self.assertEqual(load_config(path).alert_thresholds, (1.5, 2.5, 3.5))
 
     def test_bad_level_range_raises_value_error(self) -> None:
         cases = {"reversed.json": '{"level_range": [5, 0]}',

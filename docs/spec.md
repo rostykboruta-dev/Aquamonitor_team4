@@ -397,6 +397,10 @@ Added in week 5 (role D) — plots as `Figure` (rule 5 of section 0):
   `group_by: str = "day"`, `horizon: float = 12.0` (hours). `period` and `group_by` must be
   non-empty strings and `horizon` a positive finite number (not `bool`), otherwise `ValueError`;
   an `int` horizon becomes `float`. A changed copy is made with `dataclasses.replace`.
+  `level_range: tuple[float, float] | None = None` (minimum, maximum for `LevelGauge`) and
+  `alert_thresholds: tuple[float, float, float] | None = None` (watch, warning, danger in meters
+  for `domain.Threshold`) come from a JSON list or an INI string `"1.5, 2.5, 3.5"`; the numbers
+  must be finite and grow, otherwise `ValueError`.
 * `load_config(config_path: str) -> AppConfig` (moved here from `cli.py`):
   * `.json` — one object with the settings at the top level; a JSON that is broken or is not an
     object raises `ValueError`.
@@ -437,13 +441,25 @@ Window (`src/aquamonitor/ui.py`, week 5, role E) — Model-View-Presenter:
 * `MainPresenter(view, run_in_background=run_now, api=services, data_dir=None)` — `on_load()` checks the input,
   downloads the period with `services.fetch_to_file` in a background thread and loads it with
   `services.load_series`; `on_forecast()` calls `services.run_forecast` and shows `describe_forecast`.
+  After loading and after a forecast it shows the chart `analytics.make_time_series_figure` (observed, then
+  observed + forecast) with `view.show_chart(figure)` and the alarm panel with `view.show_alerts(...)`.
   `HydroError`, `ValueError` and `OSError` are shown as messages, the window keeps working. It does not
   import tkinter, so tests use a fake view.
 * `parse_inputs(site, start, end, horizon, today=None) -> tuple[str, str, float]` — site number (8–15 digits),
   USGS period `"YYYY-MM-DD/YYYY-MM-DD"` and horizon; a bad value raises `ValueError` with a message for the user
   (start not before end, end in the future, more than 366 days, horizon outside 1–48 h).
 * `thread_runner(root)` runs the download in a thread and returns its result to the window through
-  `root.after`. The plot in the window and the alarm panel come in the next weeks.
+  `root.after`.
+
+Chart and alarm panel (week 6, role E):
+* `MainPresenter(..., threshold: Threshold | None = None)`; `ui.main` builds the `Threshold` from
+  `AppConfig.alert_thresholds`, or passes `None` when they are not set.
+* `alert_indicators(series, threshold, forecast=None) -> list[Indicator]` — three indicators, no tkinter:
+  "Now" (`threshold.level_of` of the last known value), "Forecast peak" (of the highest forecast value)
+  and "Period" (the highest level of `threshold.evaluate(series)`). `Indicator(text, level)` is a frozen
+  dataclass; `level` is `None` when there is no value or no threshold.
+* `MainWindow` draws the `Figure` with `FigureCanvasTkAgg` to the right of the controls and colors each
+  indicator by `ALERT_COLORS` (grey unknown, green NORMAL, yellow WATCH, orange WARNING, red DANGER).
 
 Planned (week 3, role E):
 * `@retry(n)` for network errors in `fetch`, `@cached`; `level_range` for `LevelGauge` read from the configuration.

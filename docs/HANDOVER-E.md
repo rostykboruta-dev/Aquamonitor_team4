@@ -190,29 +190,41 @@ python -m unittest tests.test_ui -v
 ## Тиждень 6
 **Date:** 2026-12-11
 **Author:** Бачинський Олег
-
+ 
 ## 1. Зроблено
-* Закрито борги спринту 1 ролі E (картка T6):
+* **Картка T6 «Борги ролі E: @retry, @cached, level_range»** (PR #49):
   * `@retry(attempts, *, delay, exceptions)` у `infra.py` — повторює виклик лише для вказаних винятків, між спробами пише попередження в лог і чекає `delay` секунд; некоректні `attempts`/`delay` дають `ValueError`.
-  * `@cached` — кеш у пам'яті за позиційними й іменованими аргументами, `cache_clear()`; з нехешованими аргументами функція просто викликається без кешу.
-  * `level_range` в `AppConfig`: JSON-список `[0.5, 4]` або INI-рядок `0.5, 4` / `0.5 4` перетворюється на `tuple[float, float]`; межі мають бути скінченними числами, мінімум менший за максимум. `services.make_level_gauge` створює `LevelGauge` з цим діапазоном.
-* Тимчасовий `_read_observations` у `services.py` замінено на `dataio.read_observations` (PR #37).
-* `retry` і `cached` типізовані через `ParamSpec`, сигнатури зберігаються для mypy.
-* 10 нових тестів у `tests/test_infra.py` і `tests/test_services.py`.
-
-## 2. Не зроблено
-* `make_level_gauge` ще ніде не викликається — підключення разом із панеллю рівня тривоги.
+  * `@cached` — кеш у пам'яті за позиційними й іменованими аргументами, `cache_clear()`; з нехешованими аргументами функція просто викликається без кешу. Обидва декоратори типізовані через `ParamSpec`.
+  * `level_range` в `AppConfig` (JSON `[0.5, 4]` або INI `0.5, 4`); `services.make_level_gauge` створює `LevelGauge` з цим діапазоном.
+  * Тимчасовий `_read_observations` у `services.py` замінено на `dataio.read_observations` (PR #37).
+* **Картка T6 «Графік у вікні і панель рівня тривоги»**:
+  * Праворуч від кнопок у вікні — графік `analytics.make_time_series_figure` через `FigureCanvasTkAgg`: після «Load» лише факт, після «Forecast» — факт і пунктир прогнозу.
+  * Панель «Alarm level» із трьома індикаторами з кольоровим підсвічуванням (сірий — невідомо, зелений `NORMAL`, жовтий `WATCH`, помаранчевий `WARNING`, червоний `DANGER`): «Now» — рівень останнього відомого значення, «Forecast peak» — найвищої точки прогнозу, «Period» — найвищий рівень епізодів `Threshold.evaluate(series)`.
+  * `AppConfig.alert_thresholds` — межі `(watch, warning, danger)` у метрах: JSON `[1.5, 2.5, 3.5]` або INI `1.5, 2.5, 3.5`. `ui.main` будує з них `Threshold`; без них панель показує значення сірим.
+* Оновлено `docs/spec.md` (опис `AppConfig` і вікна); 21 новий тест у `tests/test_infra.py`, `tests/test_services.py` і `tests/test_ui.py`.
+ 
+## 2. Рефакторинг
+* Розбір `level_range` і `alert_thresholds` зведено в одну функцію `_parse_growing_numbers` у `infra.py`: обидва — списки зростаючих скінченних чисел, тож одна перевірка замість двох однакових.
+ 
+## 3. Не зроблено
+* Справжніх меж тривоги для поста 01646500 немає — їх треба взяти з офіційного джерела (наприклад, рівні затоплення NWS) і записати в `config.json`.
+* `make_level_gauge` ще ніде не викликається.
+* `services.check_alerts(series, threshold)` зі spec — панелі він не потрібен, тож не додавався.
 * `@timed` і `@log_call` досі без `ParamSpec`.
-
-## 3. Проблеми
+ 
+## 4. Проблеми
 * Якщо перевести `@timed`/`@log_call` на `ParamSpec`, mypy знаходить, що `cli.py` передає `group_by: str` у `build_report`, який чекає `Period`. Виправляти разом із перевіркою `group_by` на `"day"`/`"week"`/`"month"`.
-
-## 4. Обережно
-* `@retry` за замовчуванням повторює будь-який `Exception` — для мережі передавайте `exceptions=(ParseError,)` або вужчі типи, щоб не повторювати помилки в коді.
-* Порожнє `level_range =` в INI дає `ValueError`, а не `None`; щоб діапазону не було, просто не пишіть цей ключ.
-
-## 5. Як запустити
+* Пороги порівнюються з даними в метрах: `dataio` переводить фути USGS у метри, тож у конфігурації межі теж у метрах.
+ 
+## 5. Обережно
+* `@retry` за замовчуванням повторює будь-який `Exception` — для мережі передавайте `exceptions=(ParseError,)` або вужчі типи.
+* Порожнє `level_range =` чи `alert_thresholds =` в INI дає `ValueError`; щоб значення не було, просто не пишіть ключ.
+* Логіка панелі — у функції `alert_indicators`, без tkinter; `MainWindow` лише малює. Нові методи вигляду `show_chart` і `show_alerts` має і `FakeView` у тестах.
+* `FigureCanvasTkAgg` імпортується всередині `MainWindow.show_chart`, щоб тести presenter не потребували tkinter-бекенда matplotlib.
+ 
+## 6. Як запустити
 ```powershell
 python run_tests.py
 mypy
+python -m aquamonitor
 ```
