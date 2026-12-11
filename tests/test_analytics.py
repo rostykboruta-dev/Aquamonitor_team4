@@ -14,9 +14,12 @@ from aquamonitor.analytics import (
     build_time_series_plot,
     format_metrics_table,
     generate_console_report,
+    make_level_histogram_figure,
+    make_time_series_figure,
     styled_figure,
 )
 from aquamonitor.domain import Observation, Series
+from matplotlib.figure import Figure
 
 
 class TestAnalytics(unittest.TestCase):
@@ -126,6 +129,40 @@ class TestPlots(unittest.TestCase):
         for bins in (0, -2, True, 2.5):
             with self.subTest(bins), self.assertRaises(ValueError):
                 build_level_histogram(self.series, self.path("c.png"), bins=bins)
+
+    # Week 5: the plots are built as Figure objects, so the tkinter window can show them.
+
+    def test_time_series_figure_is_returned_and_not_saved(self) -> None:
+        fig = make_time_series_figure(self.series, forecast=self.forecast)
+
+        self.assertIsInstance(fig, Figure)
+        self.assertEqual(os.listdir(self.tmp.name), [])
+        ax = fig.axes[0]
+        self.assertIn("S1", ax.get_title())
+        self.assertEqual([line.get_label() for line in ax.get_lines()], ["Observed", "Forecast"])
+
+    def test_time_series_figure_without_forecast_and_with_a_gap(self) -> None:
+        ax = make_time_series_figure(self.series, unit="ft").axes[0]
+        line, = ax.get_lines()
+
+        self.assertEqual(line.get_label(), "Observed")
+        self.assertNotEqual(line.get_ydata()[3], line.get_ydata()[3])  # the gap stays NaN
+        self.assertEqual(ax.get_ylabel(), "Level, ft")
+
+    def test_histogram_figure_counts_every_known_value(self) -> None:
+        ax = make_level_histogram_figure(self.series, bins=4).axes[0]
+
+        heights = [bar.get_height() for bar in ax.patches]
+        self.assertEqual(len(heights), 4)
+        self.assertEqual(sum(heights), 7)  # 8 points, one of them is missing
+
+    def test_figures_reject_bad_data(self) -> None:
+        empty = Series("S1", [Observation(datetime(2026, 1, 1, tzinfo=timezone.utc), "S1", None)])
+        for build in (make_time_series_figure, make_level_histogram_figure):
+            with self.subTest(build.__name__), self.assertRaises(ValueError):
+                build(empty)
+        with self.assertRaises(ValueError):
+            make_level_histogram_figure(self.series, bins=0)
 
 
 

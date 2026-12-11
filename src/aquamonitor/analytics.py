@@ -1,9 +1,13 @@
 import math
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aquamonitor.domain import Observation, Period, Series
+
+if TYPE_CHECKING:  # only for annotations: matplotlib is imported when a plot is built
+    from matplotlib.axes import Axes
+    from matplotlib.figure import Figure
 
 
 def _week_key(moment: datetime) -> str:
@@ -122,7 +126,7 @@ PLOT_STYLE: dict[str, Any] = {
 }
 
 
-def styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Any, Any]:
+def styled_figure(title: str, xlabel: str, ylabel: str) -> tuple["Figure", "Axes"]:
     """Create a matplotlib figure and axes in the common project style.
 
     matplotlib is imported here, so the rest of the package works without it.
@@ -143,21 +147,24 @@ def styled_figure(title: str, xlabel: str, ylabel: str) -> tuple[Any, Any]:
     return fig, ax
 
 
-def build_time_series_plot(
+def make_time_series_figure(
     series: Series,
-    output_path: str,
     forecast: list[tuple[datetime, float]] | None = None,
     unit: str = "m",
-) -> None:
-    """Save a PNG line plot of the observed levels and, optionally, the forecast.
+) -> "Figure":
+    """Build a line plot of the observed levels and, optionally, the forecast.
 
-    Missing values break the line instead of being drawn as zero.
+    Missing values break the line instead of being drawn as zero. Nothing is
+    saved: the caller saves the figure (fig.savefig) or shows it in the window
+    (FigureCanvasTkAgg).
 
     Args:
         series (Series): Observed levels.
-        output_path (str): Where to save the image (PNG).
         forecast (list[tuple[datetime, float]] | None): Forecast points (time, level).
         unit (str): Unit for the y axis label.
+
+    Returns:
+        Figure: The plot with the "Observed" line and, if given, the "Forecast" line.
 
     Raises:
         ValueError: If the series has no known values.
@@ -175,12 +182,11 @@ def build_time_series_plot(
                 color=PLOT_STYLE["forecast_color"], linestyle="--", label="Forecast")
     ax.legend()
     fig.autofmt_xdate()
-    fig.savefig(output_path)
+    return fig
 
 
-def build_level_histogram(series: Series, output_path: str, bins: int = 20,
-                          unit: str = "m") -> None:
-    """Save a PNG histogram of the observed levels (missing values are skipped).
+def make_level_histogram_figure(series: Series, bins: int = 20, unit: str = "m") -> "Figure":
+    """Build a histogram of the observed levels (missing values are skipped).
 
     Raises:
         ValueError: If bins is not a positive integer or there are no known values.
@@ -193,7 +199,31 @@ def build_level_histogram(series: Series, output_path: str, bins: int = 20,
     fig, ax = styled_figure(f"Distribution of levels, sensor {series.sensor_id}",
                             f"Level, {unit}", "Number of observations")
     ax.hist(values, bins=bins, color=PLOT_STYLE["observed_color"])
-    fig.savefig(output_path)
+    return fig
+
+
+def build_time_series_plot(
+    series: Series,
+    output_path: str,
+    forecast: list[tuple[datetime, float]] | None = None,
+    unit: str = "m",
+) -> None:
+    """Save make_time_series_figure as an image (PNG) to output_path.
+
+    Raises:
+        ValueError: If the series has no known values.
+    """
+    make_time_series_figure(series, forecast, unit).savefig(output_path)
+
+
+def build_level_histogram(series: Series, output_path: str, bins: int = 20,
+                          unit: str = "m") -> None:
+    """Save make_level_histogram_figure as an image (PNG) to output_path.
+
+    Raises:
+        ValueError: If bins is not a positive integer or there are no known values.
+    """
+    make_level_histogram_figure(series, bins, unit).savefig(output_path)
 
 
 def format_metrics_table(metrics: dict[str, float], unit: str = "m") -> str:
