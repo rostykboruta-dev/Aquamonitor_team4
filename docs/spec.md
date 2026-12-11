@@ -99,13 +99,6 @@ When the code is merged, its owner moves the description into the section of tha
     `parse_usgs_json` does (log values are gauge height; a site that already has an agency
     prefix keeps it).
   * `clean_observations` makes the UTC copy of an observation with `dataclasses.replace`.
-* **`infra.py` (role E)** — `load_config(config_path: str) -> AppConfig` moves here from
-  `cli.py`. `AppConfig` is a frozen dataclass with the default of every setting:
-  `period: str = "P7D"`, `group_by: str = "day"`, `horizon: float = 12.0` (hours).
-  * A missing file gives `AppConfig()`; INI strings are converted to the field types; a
-    `horizon` that is not a positive number raises `ValueError`; unknown keys are logged and
-    ignored.
-  * The tests of `load_config` move from `test_cli.py` to `test_infra.py`.
 * **`cli.py` (role E)** — a command is bound to its handler with
   `subparser.set_defaults(handler=...)` instead of an `if` / `elif` chain.
 * **`services.py` (role E)**:
@@ -187,10 +180,11 @@ When the code is merged, its owner moves the description into the section of tha
 
 **Implemented**
 * `ParseError(HydroError)` — read or parse error (network failures too).
-* `build_usgs_url(site, parameter="00065", period="P7D") -> str` — request URL; site "01646500" becomes "USGS-01646500".
-* `fetch_usgs_json(site, parameter="00065", period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
+* `GAUGE_HEIGHT = "00065"` — USGS parameter code of the gauge height, the default `parameter` below and the suffix of `sensor_id`.
+* `build_usgs_url(site, parameter=GAUGE_HEIGHT, period="P7D") -> str` — request URL; site "01646500" or "usgs-01646500" becomes "USGS-01646500".
+* `fetch_usgs_json(site, parameter=GAUGE_HEIGHT, period="P7D", timeout=30.0) -> str` — follows `rel="next"` (up to `MAX_PAGES`), merges pages into one FeatureCollection.
 * `parse_usgs_json(json_str) -> list[Observation]` — UTC time, `null` -> `None`, sorted by `(sensor_id, time)`. `sensor_id` = `<site>-<parameter>`, e.g. `USGS-01646500-00065`. Values in feet (`unit_of_measure == "ft"`) are converted to meters with `convert_units`; other units stay as they are. `approval_status` goes to `Observation.status`. Returns all sensors together; filter one `sensor_id` before creating a `Series`.
-* `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, `sensor_id` = site code, flag becomes status (A=Approved, P=Provisional, E=Estimated). Errors: `ParseError` with the line text.
+* `parse_log_line(line) -> Observation` — format: `<time> | <site> | <value or --> | <flag A/P/E>`, e.g. `2026-10-18 12:00:00 | 01646500 | 3.72 | A`. No offset = UTC, `--` = missing, value in meters, flag becomes status (A=Approved, P=Provisional, E=Estimated). `sensor_id` = `USGS-<site>-00065`, the same as in `parse_usgs_json`: the site code is upper-cased and gets the `USGS-` prefix if it has none, and the `-00065` suffix is added unless it is already there (`01646500`, `usgs-01646500` and `USGS-01646500-00065` give the same `sensor_id`). Errors: `ParseError` with the line text.
 * `clean_observations(observations, min_value=-3.0, max_value=30.0, window=5, n_sigmas=5.0, min_deviation=0.15) -> tuple[list[Observation], list[str]]` — values in meters; UTC, drops duplicate timestamps, out-of-range values and spikes (Hampel filter per sensor: a value farther than `n_sigmas` robust deviations and `min_deviation` from the median of `window` neighbours on each side); `None` is kept. Returns (cleaned, log of rejected with the reason). Non-positive `window`, `n_sigmas` or `min_deviation` raise `ValueError`. `Series` rejects duplicate timestamps, so call this before creating a `Series`.
 * Data sources checked on 2026-11-01: USGS Water Data API and NOAA NCEI Access Data Service (daily `PRCP` in mm) answer; Kaggle downloads need an account and an API key.
 
@@ -275,14 +269,23 @@ Plots (week 3; matplotlib is imported inside the functions, `pyplot` is not used
   (UTF-8, `asctime levelname name: message`); called once at the start of `main()`.
 * `@timed` — logs the execution time of the function at INFO, also when it raises.
 * `@log_call` — logs every call and, if the function raises, the exception with its traceback, then re-raises it.
+* `AppConfig` — frozen dataclass with the default of every setting: `period: str = "P7D"`,
+  `group_by: str = "day"`, `horizon: float = 12.0` (hours). `period` and `group_by` must be
+  non-empty strings and `horizon` a positive finite number (not `bool`), otherwise `ValueError`;
+  an `int` horizon becomes `float`. A changed copy is made with `dataclasses.replace`.
+* `load_config(config_path: str) -> AppConfig` (moved here from `cli.py`):
+  * `.json` — one object with the settings at the top level; a JSON that is broken or is not an
+    object raises `ValueError`.
+  * `.ini` — the `[aquamonitor]` section; strings are converted to the field types.
+  * A missing file or a missing `[aquamonitor]` section logs a warning and returns `AppConfig()`;
+    a setting that is not in the file keeps its default; an unknown key is logged and ignored;
+    another extension or an invalid value (for example `horizon <= 0`) raises `ValueError`.
 
 ### `cli.py`
-* `load_config(config_path: str) -> dict[str, Any]`
-  * `.json` — one object with the settings at the top level; a JSON that is broken or is not an object raises `ValueError`.
-  * `.ini` — the `[aquamonitor]` section; values stay strings; a broken file raises `ValueError`.
-  * A missing file or a missing `[aquamonitor]` section logs a warning and returns `{}`; another extension raises `ValueError`.
-  * Keys used now: `period` (for `fetch`), `group_by` (for `report`), `horizon` in hours (for `forecast`);
-    a command-line argument wins over the configuration.
+* `main()` reads the settings once with `infra.load_config`; `period` (for `fetch`),
+  `group_by` (for `report`) and `horizon` in hours (for `forecast`) come from `AppConfig`,
+  and a command-line argument wins over the configuration. The defaults in the help texts
+  are read from `AppConfig`, too.
 * `main() -> None` — `aquamonitor [--config FILE] <command>`, default `--config config.json`:
   * `fetch --site CODE [--period P7D] --out FILE` — downloads gauge height (`00065`) with `fetch_usgs_json`
     and saves the JSON text to `FILE`.
