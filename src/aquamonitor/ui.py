@@ -250,9 +250,8 @@ class MainPresenter:
     def _show_series(self, series: Series, result: ForecastResult | None = None) -> None:
         """Show the alarm indicators and the chart of the series (and of the forecast)."""
         self.view.show_alerts(alert_indicators(series, self.threshold, result))
-        forecast = list(zip(result.timestamps, result.values)) if result is not None else None
         try:
-            self.view.show_chart(make_time_series_figure(series, forecast))
+            self.view.show_chart(make_time_series_figure(series, forecast=result))
         except ValueError as exc:  # a series without known values has nothing to draw
             self.view.show_error(str(exc))
 

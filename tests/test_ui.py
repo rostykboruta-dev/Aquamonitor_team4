@@ -193,8 +193,9 @@ class TestMainPresenter(unittest.TestCase):
 
         presenter.on_forecast()
 
-        lines = view.charts[-1].axes[0].get_lines()
-        self.assertEqual([line.get_label() for line in lines], ["Observed", "Forecast"])
+        ax = view.charts[-1].axes[0]
+        self.assertEqual([line.get_label() for line in ax.get_lines()], ["Observed", "Forecast"])
+        self.assertEqual([band.get_label() for band in ax.collections], ["Confidence band"])
         self.assertEqual(view.alerts[-1][1].level, AlertLevel.WATCH)
         self.assertIn("Forecast peak", view.alerts[-1][1].text)
 
