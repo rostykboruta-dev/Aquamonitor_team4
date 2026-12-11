@@ -129,3 +129,38 @@ aquamonitor forecast --input tests/data/usgs_sample.json --horizon 2 --plot fore
 python run_tests.py
 aquamonitor report --input tests/data/usgs_sample.json --group-by day --plot levels.png
 ```
+
+---
+
+## Тиждень 5
+**Date:** 2026-12-11
+**Author:** Казбан Сергій
+
+## 1. Зроблено
+* Закрито пункт 1 спринту 2 ролі D — конвеєр Pandas (PR #38): `series_to_frame` (DataFrame з часовим індексом UTC, пропуск — `NaN`), `resample_frame` (години `"1h"` / доби `"1D"`, середнє для рівня, сума для опадів), `smooth` (ковзне середнє за часом), `merge_level_and_rain` (`pd.merge` рівня й опадів на одному погодинному індексі) і `lag_correlation` — кореляція рівня з опадами за лагами 0–48 год, повертає звичайний `dict`.
+* Графіки тепер будуються як `Figure` (PR #33): `make_time_series_figure` і `make_level_histogram_figure` нічого не зберігають — їх показує вікно через `FigureCanvasTkAgg`.
+* 10 нових тестів у `tests/test_analytics.py` (4 на `make_*_figure`, 6 на конвеєр), зокрема на погані дані; на штучних даних із затримкою річки 6 год `lag_correlation` знаходить саме лаг 6. Розділ 4 у `docs/spec.md` оновлено.
+
+## 2. Рефакторинг
+* `build_time_series_plot` і `build_level_histogram` тепер лише викликають `make_*_figure` і зберігають PNG. Навіщо: вікну потрібен сам `Figure` (правило 5 зі spec), а CLI має й далі зберігати картинку; код графіка лишився в одному місці. `styled_figure` тепер типізована як `tuple[Figure, Axes]` замість `tuple[Any, Any]`.
+
+## 3. Не зроблено
+* Справжня кореляція рівня з опадами: у проєкті ще немає погодинних даних про опади — джерело має обрати роль B (у spec, розділ 2, записано NOAA NCEI з добовими опадами; для лагів у годинах потрібні погодинні).
+
+## 4. Проблеми
+* Добові опади дають лаги лише кратні добі; для 0–48 год потрібне погодинне (або частіше) джерело.
+* Після злиття PR #35 (mypy у CI) для pandas потрібні типи: у крок mypy треба додати `pandas-stubs==2.2.3.250527` (відповідає pandas 2.2.3).
+
+## 5. Далі
+* Тиждень 6 (роль D): пункт 2 спринту 2 — сезонні й місячні профілі через `groupby` і `pivot_table`, статистика по гідропостах, boxplot рівня по місяцях і heatmap кореляцій за лагами (дані для heatmap дає `lag_correlation`). Графіки — як `Figure`, за зразком `make_*_figure`.
+
+## 6. Обережно
+* DataFrame не виходять за межі `analytics.py` і ноутбука (правило 4): іншим модулям віддавайте звичайні значення, як `lag_correlation`.
+* `resample_frame(..., how="sum")` лишає `NaN` для кроку без даних (`min_count=1`), а не 0 — так відсутні опади не плутаються з нульовими.
+* `make_*_figure` не зберігають файл; зберігає той, хто викликає (`fig.savefig`), або вікно показує.
+
+## 7. Як запустити
+```powershell
+python run_tests.py
+python -m unittest tests.test_analytics -v
+```
