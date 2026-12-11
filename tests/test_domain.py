@@ -646,5 +646,69 @@ class TestThreshold(unittest.TestCase):
             threshold.danger = 10.0  # type: ignore[misc]
 
 
+
+class TestWeek7Fixes(unittest.TestCase):
+    """Week 7 (role A): Threshold serialization, clear error for a reversed slice, <= and >=."""
+
+    def setUp(self) -> None:
+        self.earlier = Observation(SERIES_START, "S1", 1.0)
+        self.same_time = Observation(SERIES_START, "S1", 2.0)  # same moment, other value
+        self.later = Observation(SERIES_START + timedelta(hours=1), "S1", 0.5)
+
+    def test_threshold_survives_a_round_trip_through_json(self) -> None:
+        threshold = Threshold(watch=1, warning=2.5, danger=4)
+
+        data = json.loads(json.dumps(threshold.to_dict()))
+
+        self.assertEqual(data, {"schema_version": SCHEMA_VERSION,
+                                "watch": 1.0, "warning": 2.5, "danger": 4.0})
+        self.assertEqual(Threshold.from_dict(data), threshold)
+
+    def test_bad_threshold_data_raises_hydro_error(self) -> None:
+        good = Threshold(1.0, 2.0, 3.0).to_dict()
+        cases = [
+            [1.0, 2.0, 3.0],                                   # not a dict
+            {**good, "schema_version": 2},                     # unknown version
+            {k: v for k, v in good.items() if k != "danger"},  # missing limit
+        ]
+        for data in cases:
+            with self.subTest(data), self.assertRaises(HydroError):
+                Threshold.from_dict(data)  # type: ignore[arg-type]
+        for bad in ({**good, "watch": 5.0}, {**good, "danger": "high"}):
+            with self.subTest(bad), self.assertRaises(ThresholdError):
+                Threshold.from_dict(bad)
+
+    def test_reversed_slice_explains_what_to_do(self) -> None:
+        series = make_series([(5 * i, float(i)) for i in range(5)])
+
+        with self.assertRaises(MissingDataError) as caught:
+            _ = series[::-1]
+
+        self.assertIn("negative step", str(caught.exception))
+        self.assertIn("list(series)[::-1]", str(caught.exception))
+        self.assertEqual(len(series[3:2:-1]), 1)  # one observation has no order to break
+
+    def test_less_or_equal_and_greater_or_equal_follow_time(self) -> None:
+        self.assertTrue(self.earlier <= self.later)
+        self.assertTrue(self.later >= self.earlier)
+        self.assertFalse(self.later <= self.earlier)
+        self.assertTrue(self.later > self.earlier)
+        self.assertEqual(max([self.later, self.earlier]), self.later)
+
+    def test_same_time_is_neither_earlier_nor_later(self) -> None:
+        """Order uses time and sensor only, even though the values differ (so == is False)."""
+        a, b = self.earlier, self.same_time
+
+        self.assertNotEqual(a, b)
+        self.assertEqual((a < b, a > b, b > a), (False, False, False))
+        self.assertTrue(a <= b and a >= b)
+
+    def test_comparing_with_another_type_raises_type_error(self) -> None:
+        for op in ("__le__", "__ge__", "__gt__"):
+            with self.subTest(op):
+                self.assertIs(getattr(self.earlier, op)(1.0), NotImplemented)
+        with self.assertRaises(TypeError):
+            _ = self.earlier <= 1.0  # type: ignore[operator]
+
 if __name__ == "__main__":
     unittest.main()
